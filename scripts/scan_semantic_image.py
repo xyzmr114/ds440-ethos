@@ -5,6 +5,8 @@ import argparse
 import hashlib
 import json
 import math
+import sys
+from io import BytesIO
 from pathlib import Path
 
 import numpy as np
@@ -13,7 +15,7 @@ from PIL import Image, ImageOps
 from rapidocr import RapidOCR
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-from image_preparation import contains_qr, read_attachment, rebuild_pixels, save_prepared_image
+from image_preparation import contains_qr, decode_attachment, read_attachment, rebuild_pixels, save_prepared_image
 from steganalysis import DEFAULT_MODEL, SteganalysisModel
 
 
@@ -147,35 +149,56 @@ def scan_image(image, guard, head):
     return result
 
 
-def prepare_image(image, guard, head, directory, signal, hold_steganalysis):
+def evaluate_preparation(image, guard, head, export, signal, hold_steganalysis):
     result = scan_image(image, guard, head)
     result["steganalysis"] = signal
     if result["status"] != "no_signal":
-        return result
-    if directory is not None and signal["format"] != "PNG":
+        return result, None
+    if export and signal["format"] != "PNG":
         result.update(status="review_required", reason="Prepared-image export requires a PNG source")
-        return result
-    if (directory is not None or hold_steganalysis) and signal["status"] == "elevated":
+        return result, None
+    if (export or hold_steganalysis) and signal["status"] == "elevated":
         result.update(status="review_required", reason="Elevated steganalysis score")
-        return result
-    if directory is None:
-        return result
+        return result, None
+    if not export:
+        return result, None
 
     prepared = rebuild_pixels(image)
     prepared_result = scan_image(prepared, guard, head)
     if prepared_result["status"] != "no_signal":
         prepared_result["scan_stage"] = "prepared_pixels"
         prepared_result["steganalysis"] = signal
-        return prepared_result
+        return prepared_result, None
+    return result, prepared
 
-    result["prepared_image"] = str(save_prepared_image(prepared, directory))
-    result["prepared_image_trust"] = "untrusted"
+
+def prepare_image(image, guard, head, directory, signal, hold_steganalysis):
+    result, prepared = evaluate_preparation(image, guard, head, directory is not None, signal, hold_steganalysis)
+    if prepared is not None:
+        result["prepared_image"] = str(save_prepared_image(prepared, directory))
+        result["prepared_image_trust"] = "untrusted"
     return result
+
+def handoff_stdio(guard, steganalysis):
+    limit = 8 * 1024 * 1024
+    data = sys.stdin.buffer.read(limit + 1)
+    if len(data) > limit or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return 3
+    try:
+        image, signal = decode_attachment(BytesIO(data), steganalysis)
+        _, prepared = evaluate_preparation(image, guard, None, True, signal, False)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return 3
+    if prepared is None:
+        return 3
+    prepared.save(sys.stdout.buffer, format="PNG")
+    return 0
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("image", nargs="+", type=Path, help="Local PNG, JPEG or WebP files")
+    parser.add_argument("image", nargs="*", type=Path, help="Local PNG, JPEG or WebP files")
+    parser.add_argument("--handoff-stdio", action="store_true", help="Read one PNG from stdin and write approved rebuilt PNG bytes")
     parser.add_argument("--laya", type=Path, default=DEFAULT_LAYA)
     parser.add_argument("--experimental-head", type=Path, nargs="?", const=DEFAULT_HEAD)
     parser.add_argument("--device", default="cpu", choices=("cpu", "cuda"))
@@ -183,8 +206,12 @@ def main():
     parser.add_argument("--steg-model", type=Path, default=DEFAULT_MODEL, help="Path to steganalysis model.npz")
     parser.add_argument("--hold-steganalysis", action="store_true", help="Route elevated scores to review even in scan-only mode")
     args = parser.parse_args()
+    if args.handoff_stdio == bool(args.image):
+        parser.error("Provide image paths or use --handoff-stdio")
     steganalysis = SteganalysisModel(args.steg_model)
     guard = ImageGuard(args.laya, args.device)
+    if args.handoff_stdio:
+        return handoff_stdio(guard, steganalysis)
     head = None
     if args.experimental_head:
         head = json.loads(args.experimental_head.read_text(encoding="utf-8"))

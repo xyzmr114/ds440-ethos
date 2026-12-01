@@ -387,7 +387,7 @@ pub fn open_browser(url: &str) {
 }
 
 async fn run_app(port: u16) -> anyhow::Result<()> {
-    let state = AppState::new(SessionManager::new());
+    let state = AppState::new(SessionManager::new()).with_configured_image_intake()?;
     let app = create_router(state);
     // RT-19: loopback-only bind. The daemon has no authentication layer and
     // exposes provider keys + host exec; it must not accept LAN traffic.
@@ -409,7 +409,7 @@ async fn run_app(port: u16) -> anyhow::Result<()> {
 }
 
 async fn run_daemon(port: u16) -> anyhow::Result<()> {
-    let state = AppState::new(SessionManager::new());
+    let state = AppState::new(SessionManager::new()).with_configured_image_intake()?;
     let app = create_router(state);
     // RT-19: loopback-only bind (see run_app).
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));

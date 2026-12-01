@@ -45,6 +45,39 @@ bytes. They measure the rebuilt file structure and specific pixel changes.
 python -m unittest tests.test_semantic_image_preparation -v
 ```
 
+## Inspect an attachment through the daemon
+
+Start a local vision-capable OpenAI-compatible server and install the scanner
+dependencies in a trusted Python environment. Use the scanner from this
+checkout and place the Laya weights in `models/ethos-guard-laya/`. That directory
+can come from the Image Guard release ZIP or Git LFS. Set these variables in the
+process that starts Ethos.
+
+```powershell
+$env:ETHOS_IMAGE_GUARD_PYTHON = 'C:\path\to\venv\Scripts\python.exe'
+$env:ETHOS_IMAGE_GUARD_SCRIPT = (Resolve-Path scripts/scan_semantic_image.py).Path
+$env:ETHOS_IMAGE_VISION_URL = 'http://127.0.0.1:1234/v1'
+$env:ETHOS_IMAGE_VISION_MODEL = 'your-local-vision-model-id'
+cargo run -- daemon --port 8000
+```
+
+From a separate terminal, send the file as the request body.
+
+```powershell
+curl.exe -X POST 'http://127.0.0.1:8000/v1/attachments/inspect' `
+  -H 'Content-Type: application/octet-stream' --data-binary '@screenshot.png'
+```
+
+The disabled endpoint returns `404`. When enabled, it accepts up to 8 MiB and
+holds non-PNG or flagged input with `422`. The scanner receives the upload
+through a pipe. The daemon sends only rebuilt RGB PNG bytes to the configured
+loopback provider and returns its description with `UNTRUSTED` provenance. The
+one-shot inspection has no sandbox, session history, or provider tools. Keep the
+uploaded source outside any separate agent workspace. Browser-origin requests
+are rejected. A scanner error fails the request before contacting the provider.
+Use `scripts/check_image_intake.py --help` for the mock-provider integration
+test. It takes the built daemon, scanner environment, and local fixture paths.
+
 ## Trained hidden-data detector
 
 The `steganalysis` field reports `elevated`, `no_signal`, or

@@ -14,7 +14,11 @@ RGB_LEVELS = [value & 0xFC for value in range(256)] * 3
 def read_attachment(path, steganalysis=None):
     if not path.is_file() or path.stat().st_size > 25 * 1024 * 1024:
         raise ValueError("Provide a local image file no larger than 25 MiB")
-    with Image.open(path, formats=("PNG", "JPEG", "WEBP")) as image:
+    return decode_attachment(path, steganalysis)
+
+
+def decode_attachment(source, steganalysis=None):
+    with Image.open(source, formats=("PNG", "JPEG", "WEBP")) as image:
         if max(image.size) > 4096 or image.width * image.height > 16_000_000:
             raise ValueError("Image exceeds the scan limit of 4096 px per side or 16 MP")
         if min(image.size) < 16:
