@@ -66,6 +66,18 @@ fn env_key_for(api_url: &str) -> Option<String> {
     }
 }
 
+/// Providers whose API key is already set in the environment / .env, so
+/// the UI can use them without asking for a key.
+fn env_providers() -> Vec<&'static str> {
+    let set = |n: &str| std::env::var(n).map(|k| !k.trim().is_empty()).unwrap_or(false);
+    let mut out = Vec::new();
+    if set("DEEPSEEK_API_KEY") { out.push("deepseek"); }
+    if set("OPENAI_API_KEY") { out.push("openai"); }
+    if set("ANTHROPIC_API_KEY") { out.push("anthropic"); }
+    if set("OPENROUTER_API_KEY") { out.push("openrouter"); }
+    out
+}
+
 /// Which semantic classifier tier is active, for the UI's status pill.
 fn classifier_status() -> serde_json::Value {
     let neural_on = std::env::var("ETHOS_SEMANTIC_NEURAL").map(|v| !v.is_empty() && v != "0").unwrap_or(false);
@@ -100,6 +112,7 @@ pub async fn get_chat_config() -> Json<serde_json::Value> {
         "has_key": has_key,
         "workspace": default_workspace().display().to_string(),
         "classifier": classifier_status(),
+        "env_providers": env_providers(),
         "version": env!("CARGO_PKG_VERSION"),
     }))
 }
@@ -108,6 +121,11 @@ pub async fn get_chat_config() -> Json<serde_json::Value> {
 /// the same file `ethos tui` -> /connect writes.
 pub async fn save_chat_config(Json(req): Json<SaveConfigRequest>) -> Response {
     let mut cfg = UserConfig::load().unwrap_or_default();
+    // A saved key belongs to its provider: switching providers without a
+    // new key falls back to the environment (.env) instead of reusing it.
+    if cfg.provider != req.provider && req.api_key.is_none() {
+        cfg.api_key = None;
+    }
     cfg.provider = req.provider;
     cfg.api_url = req.api_url;
     cfg.model = req.model;

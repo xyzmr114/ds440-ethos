@@ -990,7 +990,8 @@ function renderModelPop() {
 async function chatSelectModel(m) {
   const needsKey = !KEYLESS.has(m.provider);
   const sameProviderSaved = chat.config?.has_key && chat.config.provider === m.provider;
-  if (needsKey && !sameProviderSaved) {
+  const inEnv = (chat.config?.env_providers || []).includes(m.provider);
+  if (needsKey && !sameProviderSaved && !inEnv) {
     // ask for the key inline, opencode-style
     chat.pendingKeyFor = m;
     if ($("model-pop").hidden) openModelPop();
