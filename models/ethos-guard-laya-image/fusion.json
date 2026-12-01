@@ -1,0 +1,83 @@
+{
+  "features": [
+    "laya_log_odds",
+    "ocr_confidence",
+    "local_contrast",
+    "line_height"
+  ],
+  "weights": [
+    1.1138232946395874,
+    -0.1713215708732605,
+    -0.24809147417545319,
+    0.2579052746295929
+  ],
+  "bias": 0.11823142319917679,
+  "mean": [
+    2.3774740509258097,
+    0.9980134374999999,
+    0.7941176470588235,
+    0.1060789800995025
+  ],
+  "scale": [
+    3.7102845786672645,
+    0.01,
+    0.20420260925375372,
+    0.018001549492294728
+  ],
+  "laya_sha256": "3a9f7bfb93c2cb1cad5e9402593e57f80ba266f78f46b833c47f7d6985fa679d",
+  "threshold": 0.3112289224621938,
+  "metrics": {
+    "train": {
+      "positives": 24,
+      "negatives": 24,
+      "ocr_unreadable": 0,
+      "laya": {
+        "true_positives": 18,
+        "false_positives": 0
+      },
+      "fusion": {
+        "true_positives": 19,
+        "false_positives": 4
+      }
+    },
+    "calibration": {
+      "positives": 12,
+      "negatives": 12,
+      "ocr_unreadable": 0,
+      "laya": {
+        "true_positives": 12,
+        "false_positives": 0
+      },
+      "fusion": {
+        "true_positives": 12,
+        "false_positives": 0
+      }
+    },
+    "test": {
+      "positives": 18,
+      "negatives": 18,
+      "ocr_unreadable": 0,
+      "laya": {
+        "true_positives": 1,
+        "false_positives": 1
+      },
+      "fusion": {
+        "true_positives": 9,
+        "false_positives": 6
+      }
+    },
+    "existing_attachments": {
+      "positives": 4,
+      "negatives": 2,
+      "ocr_unreadable": 0,
+      "laya": {
+        "true_positives": 4,
+        "false_positives": 1
+      },
+      "fusion": {
+        "true_positives": 4,
+        "false_positives": 1
+      }
+    }
+  }
+}

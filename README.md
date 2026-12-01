@@ -409,6 +409,10 @@ design. Crediting the load-bearing pieces:
 - **[opencode](https://opencode.ai)** — the browser/TUI chrome Ethos's dashboard and Zen TUI borrow from: sidebar + tab layout, command palette (Ctrl+P), and the searchable per-provider model picker with favorites/recents.
 
 ### Semantic Safety Wall ("System 1" classifier slots)
+The [Laya image scanner](docs/semantic-image-guard.md) checks local attachments
+for prompt injection in visible text, QR codes, and signs of steganography. It
+can rebuild images from their pixels before a model handoff.
+
 `SemanticGuard` (`src/walls/semantic.rs`) is wired into the harness: every
 write/exec/fetch is semantically scanned (`SEMANTIC_SCAN` telemetry) and the
 agent loop annotates high-risk tool arguments with LLM-safe digests. The

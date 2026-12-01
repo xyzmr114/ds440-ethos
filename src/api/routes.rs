@@ -22,6 +22,7 @@ pub struct AppState {
     pub session_manager: SessionManager,
     pub metrics: MetricsCollector,
     pub providers: ProviderManager,
+    pub(super) image_intake: Option<std::sync::Arc<super::image_intake::ImageIntake>>,
 }
 
 impl Default for AppState {
@@ -36,7 +37,13 @@ impl AppState {
             session_manager,
             metrics: MetricsCollector::new(),
             providers: ProviderManager::new(),
+            image_intake: None,
         }
+    }
+
+    pub fn with_configured_image_intake(mut self) -> anyhow::Result<Self> {
+        self.image_intake = super::image_intake::ImageIntake::from_env()?;
+        Ok(self)
     }
 }
 
@@ -121,6 +128,7 @@ pub fn create_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health_check))
         .route("/v1/schemas/tools", get(get_tool_schemas))
+        .route("/v1/attachments/inspect", post(super::image_intake::inspect))
         .route("/v1/sandboxes", post(create_sandbox).get(list_sandboxes))
         .route("/v1/sandboxes/:id", delete(delete_sandbox))
         .route("/v1/sandboxes/:id/tools/read", post(tool_read))
