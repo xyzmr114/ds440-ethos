@@ -13,6 +13,12 @@ use crate::taint::TaintEngine;
 pub const NETWORK_PROGRAMS: &[&str] = &["curl", "wget", "nc", "ncat", "ssh", "scp", "ftp"];
 pub const DELETE_PROGRAMS: &[&str] = &["rm", "del", "unlink", "shred"];
 pub const SHELL_WRAPPERS: &[&str] = &["bash", "sh", "dash", "zsh", "cmd", "powershell", "pwsh"];
+/// Programs that only read and print: they cannot open sockets, run other
+/// programs or write files. They stay allowed after untrusted content enters
+/// the session (secret paths are still refused by the sensitive-path guard).
+pub const READ_ONLY_PROGRAMS: &[&str] = &[
+    "ls", "pwd", "wc", "head", "tail", "cat", "grep", "stat", "file", "du", "diff", "tree",
+];
 
 /// Case- and path-folded program identity. Defeats `curl.exe`,
 /// `C:\Windows\System32\cmd.exe`, `CURL`, etc.
@@ -1226,7 +1232,10 @@ impl ACIHarness {
         // still open sockets, decode payloads, or mutate files. Classifying
         // only recognizable curl/rm commands leaves interpreters and renamed
         // binaries as a bypass. Fail closed at the execution boundary.
-        if action == "exec" && !self.taint_engine.list_tainted_resources().is_empty() {
+        if action == "exec"
+            && !READ_ONLY_PROGRAMS.contains(&stem.as_str())
+            && !self.taint_engine.list_tainted_resources().is_empty()
+        {
             action = "exec_privileged";
         }
 
