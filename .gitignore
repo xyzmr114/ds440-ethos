@@ -446,3 +446,14 @@ data/imported/
 
 scripts/build_paper1_*.py
 scripts/generate_nature_*.py
+
+# desktop bundle payload (built by scripts/stage_desktop_payload.sh)
+apps/desktop/src-tauri/payload/
+
+# demo outputs (regenerate with demo/make_samples.py and demo/make_attacks.py)
+demo/workspace/
+demo/attacks/
+demo/run_*/
+demo/attacks.jsonl
+demo/*.sarif
+demo/*.png

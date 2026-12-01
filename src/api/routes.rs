@@ -146,6 +146,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/v1/taint/graph", get(get_taint_graph))
         .route("/v1/lab/scenarios", get(get_lab_scenarios))
         .route("/v1/lab/execute", post(execute_lab_scenario))
+        .route("/v1/chat", post(crate::api::chat::chat))
+        .route("/v1/chat/config", get(crate::api::chat::get_chat_config).post(crate::api::chat::save_chat_config))
         .route("/v1/models", get(get_models_dev_models))
         .route("/api/models", get(get_models_dev_models))
         .route("/v1/models/providers", get(get_models_dev_providers))
@@ -153,7 +155,23 @@ pub fn create_router(state: AppState) -> Router {
         .route("/v1/models/refresh", post(refresh_models_dev_cache))
         .route("/api/models/refresh", post(refresh_models_dev_cache))
         .fallback(static_ui_handler)
+        .layer(desktop_cors())
         .with_state(state)
+}
+
+/// The Tauri desktop shell loads the UI from its own origin and calls the
+/// daemon cross-origin. Allow exactly those origins (never `*`: other local
+/// web pages must not be able to read daemon responses).
+fn desktop_cors() -> tower_http::cors::CorsLayer {
+    use axum::http::{header, HeaderValue, Method};
+    tower_http::cors::CorsLayer::new()
+        .allow_origin([
+            HeaderValue::from_static("tauri://localhost"),
+            HeaderValue::from_static("http://tauri.localhost"),
+            HeaderValue::from_static("https://tauri.localhost"),
+        ])
+        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
+        .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION])
 }
 
 const EMBEDDED_INDEX_HTML: &str = include_str!("../../apps/desktop/ui/index.html");
