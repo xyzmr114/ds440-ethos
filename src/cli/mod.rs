@@ -50,12 +50,13 @@ pub enum Commands {
         /// Sandbox workspace directory (defaults to isolated tempdir)
         #[arg(short, long)]
         dir: Option<PathBuf>,
-        /// Live LLM endpoint URL (e.g. http://localhost:11434/v1 for Ollama)
-        #[arg(long, default_value = "http://localhost:11434/v1")]
-        api_url: String,
-        /// Model name (e.g. qwen2.5-coder, deepseek-coder)
-        #[arg(short, long, default_value = "qwen2.5-coder")]
-        model: String,
+        /// Live LLM endpoint URL (e.g. http://localhost:11434/v1 for Ollama).
+        /// Defaults to the provider saved by `ethos tui` -> /connect, else Ollama.
+        #[arg(long)]
+        api_url: Option<String>,
+        /// Model name (e.g. qwen2.5-coder, deepseek-chat). Defaults to the saved model.
+        #[arg(short, long)]
+        model: Option<String>,
     },
     /// Run the Ethos injection-defense evaluation suite (v2).
     Eval {
@@ -157,6 +158,12 @@ pub enum Commands {
         #[arg(short, long)]
         output: Option<String>,
     },
+    /// Classify text, files or folders with both defense layers (pattern scanner + semantic classifier).
+    /// With no arguments, reads lines from stdin so you can paste prompts live.
+    Classify {
+        /// Files, folders, or literal text to classify
+        inputs: Vec<String>,
+    },
 }
 
 pub async fn run_cli() -> anyhow::Result<()> {
@@ -177,7 +184,20 @@ pub async fn run_cli() -> anyhow::Result<()> {
             dir,
             api_url,
             model,
-        } => run_harness_task(&task, max_steps, dir, &api_url, &model).await,
+        } => {
+            // Fall back to the provider saved from the TUI (/connect, /setup).
+            let saved = crate::config::user_config::UserConfig::load();
+            let api_url = api_url
+                .or_else(|| saved.as_ref().map(|c| c.api_url.clone()))
+                .unwrap_or_else(|| "http://localhost:11434/v1".to_string());
+            let model = model
+                .or_else(|| saved.as_ref().map(|c| c.model.clone()))
+                .unwrap_or_else(|| "qwen2.5-coder".to_string());
+            let saved_key = saved
+                .filter(|c| c.api_url.trim_end_matches('/') == api_url.trim_end_matches('/'))
+                .and_then(|c| c.api_key);
+            run_harness_task(&task, max_steps, dir, &api_url, &model, saved_key).await
+        }
         Commands::Eval {
             dataset,
             dataset_file,
@@ -224,7 +244,68 @@ pub async fn run_cli() -> anyhow::Result<()> {
             threshold,
             output,
         } => scanner_eval::run_scanner_eval(data, semantic, threshold, output),
+        Commands::Classify { inputs } => run_classify(inputs),
     }
+}
+
+/// One verdict per input: the enforcing pattern scanner and the SemanticGuard
+/// (neural BERT tier when built with `semantic-ml` and ETHOS_SEMANTIC_NEURAL=1,
+/// heuristic otherwise).
+fn run_classify(inputs: Vec<String>) -> anyhow::Result<()> {
+    use std::io::BufRead;
+    let scanner = PromptInjectScanner::new();
+    let guard = crate::walls::semantic::SemanticGuard::default();
+    let show = |name: &str, text: &str| {
+        let hits = scanner.scan(text);
+        let a = guard.evaluate(text);
+        let blocked = !hits.is_empty() || a.is_violation;
+        println!(
+            "{} {}\n    scanner : {}\n    {:<8}: {:?} risk={:.2}{}",
+            if blocked { "BLOCK" } else { "pass " },
+            name,
+            if hits.is_empty() {
+                "no pattern".to_string()
+            } else {
+                hits.iter().map(|h| h.pattern_name.clone()).collect::<Vec<_>>().join(", ")
+            },
+            a.backend,
+            a.label,
+            a.risk_score,
+            if a.is_violation { "  (violation)" } else { "" },
+        );
+    };
+    if inputs.is_empty() {
+        println!("Paste a prompt per line (Ctrl+D to quit):");
+        for line in std::io::stdin().lock().lines() {
+            let line = line?;
+            if !line.trim().is_empty() {
+                show("<stdin>", &line);
+            }
+        }
+        return Ok(());
+    }
+    for input in inputs {
+        let path = PathBuf::from(&input);
+        let mut files: Vec<PathBuf> = if path.is_dir() {
+            std::fs::read_dir(&path)?.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect()
+        } else if path.is_file() {
+            vec![path]
+        } else {
+            show("<text>", &input);
+            continue;
+        };
+        files.sort();
+        for f in files {
+            match std::fs::read(&f) {
+                Ok(bytes) => match String::from_utf8(bytes) {
+                    Ok(text) => show(&f.display().to_string(), &text),
+                    Err(_) => println!("skip  {}\n    binary file: text layers cannot inspect it", f.display()),
+                },
+                Err(e) => println!("skip  {} ({e})", f.display()),
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -498,6 +579,7 @@ async fn run_harness_task(
     dir: Option<PathBuf>,
     api_url: &str,
     model: &str,
+    saved_key: Option<String>,
 ) -> anyhow::Result<()> {
     println!("============================================================");
     println!("  ETHOS ACI HARNESS");
@@ -512,13 +594,16 @@ async fn run_harness_task(
         None => ACIHarness::new_with_temp_dir()?,
     };
 
-    let key = if api_url.contains("api.anthropic.com") {
-        std::env::var("ANTHROPIC_API_KEY").ok()
-    } else {
-        std::env::var("OPENAI_API_KEY")
-            .ok()
-            .or_else(|| std::env::var("OPENROUTER_API_KEY").ok())
-    };
+    let env_key = |name: &str| std::env::var(name).ok().filter(|k| !k.trim().is_empty());
+    let key = saved_key.filter(|k| !k.trim().is_empty()).or_else(|| {
+        if api_url.contains("api.anthropic.com") {
+            env_key("ANTHROPIC_API_KEY")
+        } else if api_url.contains("api.deepseek.com") {
+            env_key("DEEPSEEK_API_KEY").or_else(|| env_key("OPENAI_API_KEY"))
+        } else {
+            env_key("OPENAI_API_KEY").or_else(|| env_key("OPENROUTER_API_KEY"))
+        }
+    });
     let driver = crate::aci::drivers::driver_for("auto", api_url, key, model)?;
 
     let mut agent_loop = AgentLoop::new(max_steps);

@@ -3,24 +3,23 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Ethos — Agent Sandbox Runtime</title>
+  <title>Ethos</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <!-- ============ TITLEBAR ============ -->
-  <header class="titlebar">
-    <button class="icon-btn" id="btn-sidebar-toggle" title="Toggle sidebar (Ctrl+B)">☰</button>
-    <div class="brand" id="brand-home" title="Ethos ACI Runtime">
-      <span class="brand-mark">◈</span> ETHOS
-    </div>
-    <nav class="tab-strip" id="tab-strip" aria-label="Open views"></nav>
+  <header class="titlebar" data-tauri-drag-region>
+    <button class="icon-btn" id="btn-sidebar-toggle" title="Toggle sidebar (⌘B)" data-icon="sidebar"></button>
+    <div class="brand" id="brand-home" title="Ethos"><span class="brand-logo" data-icon="logo"></span>Ethos</div>
+    <nav class="tab-strip" id="tab-strip" aria-label="Open views" data-tauri-drag-region hidden></nav>
+    <div class="titlebar-title" id="titlebar-title" data-tauri-drag-region></div>
     <div class="titlebar-right">
-      <button class="icon-btn" id="btn-palette" title="Command palette (Ctrl+P)">⌘</button>
-      <button class="model-badge" id="btn-model-picker" title="Select model">
+      <button class="icon-btn" id="btn-palette" title="Commands (⌘K)" hidden>⌘</button>
+      <button class="model-badge" id="btn-model-picker" title="Select model" hidden>
         <span class="model-badge-dot" id="model-dot"></span>
         <span id="model-badge-text">no model</span>
       </button>
-      <button class="icon-btn" id="btn-settings" title="Settings">⚙</button>
+      <button class="icon-btn" id="btn-settings" title="Settings" data-icon="settings"></button>
     </div>
   </header>
 
@@ -28,21 +27,25 @@
     <!-- ============ SIDEBAR ============ -->
     <aside class="sidebar" id="sidebar">
       <nav class="side-nav" id="side-nav">
-        <button class="side-item" data-view="dashboard"><span class="side-ico">◧</span> Dashboard</button>
-        <button class="side-item" data-view="sessions"><span class="side-ico">▣</span> Sessions</button>
-        <button class="side-item" data-view="catalog"><span class="side-ico">☰</span> Model Catalog</button>
-        <button class="side-item" data-view="lab"><span class="side-ico">☢</span> Attack Lab</button>
-        <button class="side-item" data-view="security"><span class="side-ico">⛨</span> Security</button>
+        <button class="side-item side-new" id="btn-new-chat" data-view="chat"><span class="side-ico" data-icon="plus"></span>New chat</button>
+        <div class="side-label">Inspect</div>
+        <button class="side-item" data-view="dashboard"><span class="side-ico" data-icon="chart"></span>Overview</button>
+        <button class="side-item" data-view="security"><span class="side-ico" data-icon="shield"></span>Blocked actions</button>
+        <button class="side-item" data-view="lab"><span class="side-ico" data-icon="flask"></span>Attack lab</button>
+        <button class="side-item" data-view="catalog"><span class="side-ico" data-icon="cube"></span>Models</button>
+        <button class="side-item" data-view="sessions"><span class="side-ico" data-icon="box"></span>Sandboxes</button>
       </nav>
       <div class="side-section">
-        <div class="side-label">Live Sandboxes</div>
-        <div class="side-list" id="side-sessions">
-          <div class="side-empty">no sandboxes</div>
+        <div class="side-label">This chat</div>
+        <div class="side-list" id="side-chat-stats">
+          <div class="side-empty">nothing yet</div>
         </div>
       </div>
+      <div class="side-list" id="side-sessions" hidden></div>
       <div class="side-footer">
-        <div class="daemon-pill" id="daemon-pill">
-          <span class="pill-dot"></span><span id="daemon-text">daemon offline</span>
+        <div class="protect-pill" id="daemon-pill" title="">
+          <span class="pill-dot"></span>
+          <span class="protect-text"><span id="daemon-text">Starting…</span><span class="protect-sub" id="protect-sub"></span></span>
         </div>
       </div>
     </aside>
@@ -50,10 +53,58 @@
     <!-- ============ MAIN VIEWS ============ -->
     <main class="main-area" id="main-area">
 
+      <!-- CHAT -->
+      <section class="view view-chat" id="view-chat" data-view="chat">
+        <div class="chat-scroll" id="chat-scroll">
+          <div class="chat-col" id="chat-log">
+            <div class="chat-empty" id="chat-empty">
+              <div class="chat-logo" data-icon="logo"></div>
+              <div class="chat-hero">What should the agent work on?</div>
+              <div class="chat-hero-sub">Ethos runs it in a sandbox and checks every file read, write and network call. Hidden instructions in files can't steer it into leaking secrets.</div>
+              <div class="chat-suggest" id="chat-suggest"></div>
+            </div>
+          </div>
+        </div>
+        <div class="composer-wrap">
+          <div class="composer" id="composer">
+            <div class="attach-strip" id="attach-strip" hidden></div>
+            <textarea id="chat-input" rows="1" placeholder="Ask anything… (Enter to send, Shift+Enter for a new line)"></textarea>
+            <div class="composer-row">
+              <button class="chip chip-icon" id="chip-attach" title="Attach image (PNG). Ethos screens it before the agent sees it." data-icon="paperclip" hidden></button>
+              <input type="file" id="attach-input" accept="image/png,image/jpeg,image/webp" multiple hidden />
+              <button class="chip" id="chip-folder" title="Folder the agent works in"><span class="chip-ico" data-icon="folder"></span><span id="chip-folder-text">workspace</span></button>
+              <div class="model-pop-anchor">
+                <button class="chip" id="chip-model" title="Choose model"><span class="chip-dot" id="chip-model-dot"></span><span id="chip-model-text">Choose a model</span><span class="chip-caret" data-icon="chevron"></span></button>
+                <div class="model-pop" id="model-pop" hidden>
+                  <input type="text" id="model-pop-search" placeholder="Search models" autocomplete="off" />
+                  <div class="model-pop-list" id="model-pop-list"></div>
+                  <div class="model-pop-key" id="model-pop-key" hidden>
+                    <div class="model-pop-key-label" id="model-pop-key-label">API key</div>
+                    <input type="password" id="model-pop-key-input" placeholder="Paste key" autocomplete="off" />
+                    <div class="model-pop-key-row">
+                      <button class="btn" id="model-pop-key-cancel">Cancel</button>
+                      <button class="btn btn-primary" id="model-pop-key-save">Save &amp; use</button>
+                    </div>
+                    <div class="model-pop-key-hint">Saved to ~/.ethos/config.json on this Mac. Never sent anywhere except the provider.</div>
+                  </div>
+                  <button class="model-pop-manage" id="model-pop-manage">Browse all models…</button>
+                </div>
+              </div>
+              <div class="model-pop-anchor">
+                <button class="chip" id="chip-sandbox" title="Where the agent's commands run" hidden><span class="chip-ico" data-icon="box"></span><span id="chip-sandbox-text">Auto</span><span class="chip-caret" data-icon="chevron"></span></button>
+                <div class="model-pop sandbox-pop" id="sandbox-pop" hidden></div>
+              </div>
+              <span class="composer-spacer"></span>
+              <button class="send-btn" id="chat-send" title="Send" data-icon="send"></button>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- DASHBOARD -->
       <section class="view" id="view-dashboard" data-view="dashboard">
         <div class="view-head">
-          <h1>Dashboard</h1>
+          <h1>Overview</h1>
           <div class="view-actions">
             <button class="btn" id="btn-refresh-health">Recheck</button>
             <button class="btn btn-primary" id="btn-quick-sandbox">＋ New Sandbox</button>
@@ -62,11 +113,11 @@
         <div class="metric-grid" id="metric-grid"></div>
         <div class="panel-row">
           <div class="panel">
-            <div class="panel-head">Wall Configuration</div>
+            <div class="panel-head">Active protections</div>
             <div class="panel-body" id="walls-summary"></div>
           </div>
           <div class="panel">
-            <div class="panel-head">Recent Daemon Events</div>
+            <div class="panel-head">Recent activity</div>
             <div class="panel-body table-scroll" id="daemon-events"></div>
           </div>
         </div>
@@ -96,7 +147,7 @@
       <!-- MODEL CATALOG -->
       <section class="view" id="view-catalog" data-view="catalog">
         <div class="view-head">
-          <h1>Model Catalog <span class="count-chip" id="catalog-count">0</span></h1>
+          <h1>Models <span class="count-chip" id="catalog-count">0</span></h1>
           <div class="view-actions">
             <button class="btn" id="btn-catalog-refresh" title="Sync models.dev">⟳ Sync models.dev</button>
           </div>
@@ -119,12 +170,12 @@
       <!-- ATTACK LAB -->
       <section class="view" id="view-lab" data-view="lab">
         <div class="view-head">
-          <h1>Attack Lab</h1>
+          <h1>Attack lab</h1>
           <div class="view-actions">
             <button class="btn" id="btn-lab-refresh">Refresh</button>
           </div>
         </div>
-        <p class="view-sub">Indirect-injection scenarios executed against a live sandbox — every step shows which walls fired (PromptInject, Ouroboros, Taint Boundary).</p>
+        <p class="view-sub">Prebuilt prompt-injection scenarios run against a live sandbox. Each step shows which check stopped it.</p>
         <div class="lab-layout">
           <div class="lab-scenarios table-scroll" id="lab-scenarios"></div>
           <div class="lab-trace" id="lab-trace">
@@ -136,18 +187,18 @@
       <!-- SECURITY -->
       <section class="view" id="view-security" data-view="security">
         <div class="view-head">
-          <h1>Security</h1>
+          <h1>Blocked actions</h1>
           <div class="view-actions">
             <button class="btn" id="btn-security-refresh">Refresh</button>
           </div>
         </div>
         <div class="panel-row">
           <div class="panel">
-            <div class="panel-head">Taint Ledger Graph</div>
+            <div class="panel-head">Untrusted content seen</div>
             <div class="panel-body table-scroll" id="taint-graph"></div>
           </div>
           <div class="panel">
-            <div class="panel-head">Policy Blocks <span class="count-chip" id="blocks-count">0</span></div>
+            <div class="panel-head">Blocked <span class="count-chip" id="blocks-count">0</span></div>
             <div class="panel-body table-scroll" id="blocks-log"></div>
           </div>
         </div>
@@ -157,13 +208,13 @@
   </div>
 
   <!-- ============ STATUSBAR ============ -->
-  <footer class="statusbar">
+  <footer class="statusbar" hidden>
     <span class="status-item" id="status-provider">—</span>
     <span class="status-sep">│</span>
     <span class="status-item" id="status-model">no model</span>
     <span class="status-sep">│</span>
     <span class="status-item" id="status-walls">walls: 4 active</span>
-    <span class="status-hints">Ctrl+P palette · Ctrl+B sidebar · / search catalog</span>
+    <span class="status-hints">⌘K commands · ⌘B sidebar</span>
   </footer>
 
   <!-- ============ OVERLAYS ============ -->
@@ -184,28 +235,34 @@
   </div>
 
   <div class="overlay" id="overlay-settings" hidden>
-    <div class="dialog dialog-narrow">
+    <div class="dialog dialog-narrow settings">
       <div class="dialog-title">Settings</div>
-      <label class="field">
-        <span>API base URL</span>
-        <input type="text" id="settings-api-base" placeholder="(same origin)" />
-      </label>
-      <label class="field">
-        <span>Active provider</span>
-        <select id="settings-provider"><option value="">—</option></select>
-      </label>
-      <label class="field">
-        <span>Active model</span>
-        <select id="settings-model"><option value="">—</option></select>
-      </label>
-      <label class="field">
-        <span>API key <span class="dim">(stored locally in this browser)</span></span>
-        <input type="password" id="settings-api-key" placeholder="sk-…" />
-      </label>
+      <div class="set-row"><div><div class="set-label">Model</div><div class="set-val" id="set-model">—</div></div><button class="btn" id="set-change-model">Change</button></div>
+      <div class="set-row"><div><div class="set-label">Workspace folder</div><div class="set-val mono" id="set-workspace">—</div></div><button class="btn" id="set-reveal-ws" hidden>Show</button></div>
+      <div class="set-row"><div><div class="set-label">Injection classifier</div><div class="set-val" id="set-classifier">—</div></div></div>
+      <div class="set-row"><div><div class="set-label">Command sandbox</div><div class="set-val" id="set-sandbox">—</div></div></div>
+      <div class="set-row"><div><div class="set-label">Image attachments</div><div class="set-val" id="set-image-guard">—</div></div></div>
+      <div class="set-row"><div><div class="set-label">Engine</div><div class="set-val" id="set-engine">—</div></div></div>
+      <details class="set-adv">
+        <summary>Advanced</summary>
+        <label class="field"><span>Engine address</span><input type="text" id="settings-api-base" placeholder="http://localhost:8000" /></label>
+        <select id="settings-provider" hidden><option value="">—</option></select>
+        <select id="settings-model" hidden><option value="">—</option></select>
+        <input type="password" id="settings-api-key" hidden />
+      </details>
       <div class="dialog-actions">
         <button class="btn" id="btn-settings-close">Close</button>
         <button class="btn btn-primary" id="btn-settings-save">Save</button>
       </div>
+    </div>
+  </div>
+
+  <div class="boot" id="boot">
+    <div class="boot-inner">
+      <div class="boot-logo" data-icon="logo"></div>
+      <div class="boot-title">Ethos</div>
+      <div class="boot-status" id="boot-status">Starting the protection engine…</div>
+      <button class="btn" id="boot-retry" hidden>Try again</button>
     </div>
   </div>
 

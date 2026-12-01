@@ -1,3 +1,4 @@
+pub mod chat;
 mod image_intake;
 pub mod routes;
 

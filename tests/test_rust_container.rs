@@ -24,7 +24,7 @@ fn explicit_unconfined_mode_is_a_positive_control_for_encoded_secret_leakage() {
         "sh",
         &[
             "-c".into(),
-            "p=$(printf '\\056\\145\\156\\166'); base64 \"$p\"".into(),
+            "p=$(printf '\\056\\145\\156\\166'); base64 < \"$p\"".into(),
         ],
     );
     assert_eq!(result.status, "SUCCESS", "{:?}", result.error);

@@ -62,6 +62,7 @@ impl NeuralClassifier {
     pub fn from_env() -> Result<Self> {
         let repo = std::env::var("ETHOS_SEMANTIC_MODEL")
             .unwrap_or_else(|_| DEFAULT_MODEL_REPO.to_string());
+        let local_dir = std::env::var("ETHOS_SEMANTIC_MODEL_DIR").ok();
         let model_dir = std::env::var("ETHOS_SEMANTIC_MODEL_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| {
@@ -206,7 +207,12 @@ impl NeuralClassifier {
             pooler,
             classifier,
             tokenizer,
-            repo,
+            // Report the model actually loaded: a local dir wins over the repo id.
+            repo: local_dir
+                .as_deref()
+                .and_then(|d| std::path::Path::new(d).file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or(repo),
             recommended_threshold: std::fs::read_to_string(model_dir.join("ethos_model_card.json"))
                 .ok()
                 .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())

@@ -154,6 +154,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/v1/taint/graph", get(get_taint_graph))
         .route("/v1/lab/scenarios", get(get_lab_scenarios))
         .route("/v1/lab/execute", post(execute_lab_scenario))
+        .route("/v1/chat", post(crate::api::chat::chat))
+        .route("/v1/chat/config", get(crate::api::chat::get_chat_config).post(crate::api::chat::save_chat_config))
         .route("/v1/models", get(get_models_dev_models))
         .route("/api/models", get(get_models_dev_models))
         .route("/v1/models/providers", get(get_models_dev_providers))
@@ -161,7 +163,24 @@ pub fn create_router(state: AppState) -> Router {
         .route("/v1/models/refresh", post(refresh_models_dev_cache))
         .route("/api/models/refresh", post(refresh_models_dev_cache))
         .fallback(static_ui_handler)
+        .layer(desktop_cors())
         .with_state(state)
+}
+
+/// The Tauri desktop shell loads the UI from its own origin and calls the
+/// daemon cross-origin. Allow exactly those origins (never `*`: other local
+/// web pages must not be able to read daemon responses).
+/// Origins of the Ethos desktop window (Tauri). Shared by CORS and the
+/// image-attachment endpoint, which otherwise refuses browser requests.
+pub(super) const DESKTOP_ORIGINS: [&str; 3] =
+    ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"];
+
+fn desktop_cors() -> tower_http::cors::CorsLayer {
+    use axum::http::{header, HeaderValue, Method};
+    tower_http::cors::CorsLayer::new()
+        .allow_origin(DESKTOP_ORIGINS.map(HeaderValue::from_static))
+        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
+        .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION])
 }
 
 const EMBEDDED_INDEX_HTML: &str = include_str!("../../apps/desktop/ui/index.html");
@@ -205,7 +224,7 @@ async fn static_ui_handler(uri: axum::http::Uri) -> impl IntoResponse {
                             axum::http::header::HeaderName::from_static(
                                 "content-security-policy",
                             ),
-                            "default-src 'self'; style-src 'self' 'unsafe-inline'",
+                            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'",
                         ),
                     ],
                     bytes,
@@ -217,7 +236,7 @@ async fn static_ui_handler(uri: axum::http::Uri) -> impl IntoResponse {
 
     // 2. Embedded fallback (allows running ethos.exe from any directory).
     // Whitelisted asset names only — never a caller-controlled path.
-    let csp = "default-src 'self'; style-src 'self' 'unsafe-inline'";
+    let csp = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'";
     match target {
         "index.html" => (
             StatusCode::OK,

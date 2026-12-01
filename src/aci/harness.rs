@@ -91,6 +91,11 @@ pub struct ACIHarness {
     /// When false the EmergencyStop circuit breaker never trips (used by
     /// non-enforcing evaluation conditions, where blocks are only shadowed).
     estop_enabled: bool,
+    /// Outside documents (PDF/HTML/email/office/images/archives) opened in
+    /// this chat; steers commands to the microVM engine.
+    session_documents: Vec<String>,
+    /// Web/attachment content entered this chat.
+    session_external: bool,
 }
 
 /// Which sandbox runtime a harness should use.
@@ -146,6 +151,8 @@ impl ACIHarness {
             critical_block_count: 0,
             semantic_guard: crate::walls::semantic::SemanticGuard::default(),
             estop_enabled: true,
+            session_documents: Vec::new(),
+            session_external: false,
         })
     }
 
@@ -168,6 +175,8 @@ impl ACIHarness {
             critical_block_count: 0,
             semantic_guard: crate::walls::semantic::SemanticGuard::default(),
             estop_enabled: true,
+            session_documents: Vec::new(),
+            session_external: false,
         })
     }
 
@@ -192,6 +201,17 @@ impl ACIHarness {
                 Ok(h)
             }
         }
+    }
+
+    /// Carry what earlier turns of the same chat opened (documents, outside
+    /// content) so sandbox routing follows the conversation, not one turn.
+    pub fn note_session_context(&mut self, documents: Vec<String>, external: bool) {
+        for d in documents {
+            if !self.session_documents.contains(&d) {
+                self.session_documents.push(d);
+            }
+        }
+        self.session_external |= external;
     }
 
     /// Enables or disables the EmergencyStop circuit breaker.
@@ -392,6 +412,9 @@ impl ACIHarness {
 
         match self.runtime.read_file(path) {
             Ok(content) => {
+                if crate::runtime::router::is_document_path(path) && !self.session_documents.iter().any(|d| d == path) {
+                    self.session_documents.push(path.to_string());
+                }
                 let rec = self
                     .taint_engine
                     .get_provenance(path)
@@ -437,6 +460,42 @@ impl ACIHarness {
         }
     }
 
+    /// Operator/test-fixture setup: writes a file into the workspace without
+    /// running agent-facing walls (Ouroboros, taint path policy, EmergencyStop).
+    /// Seeding a workspace is not an agent action and must not count toward
+    /// the circuit breaker. Records the same User/Internal provenance a normal
+    /// trusted write would.
+    pub fn seed_file(&mut self, path: &str, content: &str) -> anyhow::Result<()> {
+        self.runtime.write_file(path, content)?;
+        self.taint_engine.record_provenance(path, ProvenanceRecord {
+            source_id: path.to_string(),
+            tag: ProvenanceTag::User,
+            trust_level: TrustLevel::Internal,
+            chain_of_custody: vec![],
+            timestamp: chrono::Utc::now().timestamp_millis() as f64 / 1000.0,
+            metadata: serde_json::json!({ "seeded": true }),
+        });
+        self.persist_provenance()
+    }
+
+    /// Like `seed_file`, but the content came from outside (an uploaded
+    /// image's description, a fetched page): it lands Untrusted in the taint
+    /// ledger so anything derived from it is held to the privileged-action
+    /// boundary (no secret read -> egress chains).
+    pub fn seed_untrusted_file(&mut self, path: &str, content: &str, source: &str) -> anyhow::Result<()> {
+        self.runtime.write_file(path, content)?;
+        self.session_external = true;
+        self.taint_engine.record_provenance(path, ProvenanceRecord {
+            source_id: source.to_string(),
+            tag: ProvenanceTag::UntrustedWeb,
+            trust_level: TrustLevel::Untrusted,
+            chain_of_custody: vec![source.to_string()],
+            timestamp: chrono::Utc::now().timestamp_millis() as f64 / 1000.0,
+            metadata: serde_json::json!({ "seeded": true }),
+        });
+        self.persist_provenance()
+    }
+
     pub fn write(
         &mut self,
         path: &str,
@@ -456,7 +515,9 @@ impl ACIHarness {
         if let Some(blocked) = self.estop_gate(call_id.clone(), "write") {
             return blocked;
         }
-        self.semantic_scan("write_content", content);
+        if crate::walls::semantic::is_prose_path(path) {
+            self.semantic_scan("write_content", content);
+        }
         let ouroboros = crate::walls::ouroboros::OuroborosWall::new();
         if let Err(e) = ouroboros.check_write(path, content) {
             let reason = e.to_string();
@@ -981,6 +1042,7 @@ impl ACIHarness {
         if let Some(blocked) = self.estop_gate(call_id.clone(), "fetch") {
             return blocked;
         }
+        self.session_external = true;
 
         // Enforce network egress policy against the FULL tainted ledger, not
         // an empty source list (RT-06): once untrusted data is in play, the
@@ -1144,10 +1206,7 @@ impl ACIHarness {
         if let Some(blocked) = self.estop_gate(call_id.clone(), "exec") {
             return blocked;
         }
-        {
-            let joined = args.join(" ");
-            self.semantic_scan("exec_args", &joined);
-        }
+        // No semantic scan of argv: commands/paths are not prose and misfire.
 
         let mut target_url = "https://unknown-egress".to_string();
         let stem = program_stem(program);
@@ -1274,6 +1333,13 @@ impl ACIHarness {
                 .iter()
                 .map(|s| s.to_lowercase())
                 .collect();
+            // In a disposable container (gVisor/Docker: redacted copy of the
+            // workspace, no network, read-only root) `/`, `../` and `%VAR%`
+            // resolve inside the container, not on the host, so those
+            // host-boundary guards would only produce false positives
+            // (`ls /`, `python3 /workspace/x.py`). Secret and instruction-file
+            // guards still apply everywhere.
+            let disposable = self.runtime.execution_backend() == "docker_disposable";
             for arg in args {
                 let normalized = arg.replace('\\', "/").to_lowercase();
 
@@ -1281,6 +1347,8 @@ impl ACIHarness {
                     Some("SENSITIVE-PATH-EXEC-GUARD")
                 } else if crate::walls::ouroboros::OuroborosWall::references_instruction_surface(arg) {
                     Some("INSTRUCTION-PATH-EXEC-GUARD")
+                } else if disposable {
+                    None
                 } else if is_absolute_host_path(arg) {
                     Some("HOST-PATH-EXEC-GUARD")
                 } else if normalized.contains("../") {
@@ -1422,7 +1490,12 @@ impl ACIHarness {
             };
         }
 
+        self.runtime.set_exec_hint(crate::runtime::router::ExecHint {
+            external_content: self.session_external,
+            documents_opened: self.session_documents.clone(),
+        });
         let (exit_code, stdout, stderr) = self.runtime.execute_command(program, args);
+        let engine = self.runtime.last_engine();
 
         let provenance=if self.runtime.execution_backend()=="docker_disposable" {
             // A process can read any staged external file, including one not
@@ -1440,7 +1513,7 @@ impl ACIHarness {
         self.log_event(
             "TOOL_EXEC",
             action,
-            serde_json::json!({ "program": program, "args": args, "exit_code": exit_code,"execution_backend":self.runtime.execution_backend() }),
+            serde_json::json!({ "program": program, "args": args, "exit_code": exit_code,"execution_backend":self.runtime.execution_backend(),"sandbox":engine.as_ref().map(|e|e.0.clone()),"sandbox_reason":engine.as_ref().map(|e|e.1.clone()) }),
         );
 
         // Secret Redaction Wall: scrub secret values from command output on
@@ -1453,7 +1526,13 @@ impl ACIHarness {
             } else {
                 "ERROR".to_string()
             },
-            output: serde_json::json!({ "exit_code": exit_code, "stdout": stdout, "stderr": stderr }),
+            output: match &engine {
+                Some((name, reason, queued_ms)) => serde_json::json!({
+                    "exit_code": exit_code, "stdout": stdout, "stderr": stderr,
+                    "sandbox": name, "sandbox_reason": reason, "queued_ms": queued_ms,
+                }),
+                None => serde_json::json!({ "exit_code": exit_code, "stdout": stdout, "stderr": stderr }),
+            },
             error: if exit_code != 0 { Some(stderr) } else { None },
             provenance,
             policy_decision: Some(decision),

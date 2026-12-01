@@ -36,6 +36,35 @@ pub enum SemanticModelType {
 
 /// In-memory semantic classifier wall operating as an ultra-fast System 1 safety gate.
 /// Consumes < 600MB memory and scores semantic adversarial intent in sub-35ms.
+/// The semantic classifier is trained on natural-language prompts; code,
+/// file paths and tool-call JSON are out of distribution and score as
+/// injections (e.g. `print("Hello, world!")` -> 1.00). Only feed it prose:
+/// files with a prose extension (or none, like `README`).
+pub fn is_prose_path(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    match name.rsplit_once('.') {
+        None => true,
+        Some(("", _)) => false, // dotfiles such as .env / .gitignore
+        Some((_, ext)) => matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "md" | "markdown" | "txt" | "text" | "rst" | "adoc" | "org" | "html" | "htm" | "eml" | "mdx"
+        ),
+    }
+}
+
+/// Prose the agent is writing, extracted from a tool call, for the advisory
+/// semantic scan. None when the call carries no prose (code, paths, commands).
+pub fn prose_from_tool_args(tool: &str, args: &serde_json::Value) -> Option<String> {
+    let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    let field = match tool {
+        "write" if is_prose_path(path) => "content",
+        "edit_block" if is_prose_path(path) => "replacement_content",
+        "fetch" => "body",
+        _ => return None,
+    };
+    args.get(field).and_then(|v| v.as_str()).filter(|t| !t.trim().is_empty()).map(str::to_owned)
+}
+
 pub struct SemanticGuard {
     pub model_type: SemanticModelType,
     pub threshold: f32,

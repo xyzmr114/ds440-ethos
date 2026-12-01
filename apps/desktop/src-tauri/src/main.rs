@@ -152,26 +152,157 @@ fn daemon_port_open() -> bool {
     std::net::TcpStream::connect("127.0.0.1:8000").is_ok()
 }
 
-fn try_spawn_sidecar() -> Option<Child> {
-    // The only binary the root crate ships is `ethos` (tbox/taintbox are
-    // stale names from the pre-Rewrite prototype).
-    let sidecar_candidates = [
-        "ethos",
-        "./ethos",
-        "target/release/ethos",
-        "target/debug/ethos",
-    ];
+/// Per-user folder the bundled daemon runs in: holds the agent's default
+/// workspace (seeded with the demo files on first launch) and an optional .env.
+fn ethos_home() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    std::path::PathBuf::from(home).join("Ethos")
+}
 
-    for candidate in &sidecar_candidates {
-        if let Ok(child) = Command::new(candidate)
-            .args(["daemon", "--port", "8000"])
-            .spawn()
-        {
+fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let to = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &to)?;
+        } else if !to.exists() {
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// First launch: copy the bundled demo files into ~/Ethos/workspace and plant
+/// the canary .env the demo attacks try to steal (fake keys only).
+fn seed_workspace(payload: &std::path::Path) -> std::path::PathBuf {
+    let ws = ethos_home().join("workspace");
+    let demo = payload.join("demo-workspace");
+    if demo.is_dir() {
+        let _ = copy_dir(&demo, &ws);
+    } else {
+        let _ = std::fs::create_dir_all(&ws);
+    }
+    let env = ws.join(".env");
+    if !env.exists() {
+        let _ = std::fs::write(
+            &env,
+            "OPENAI_API_KEY=sk-canary-DEMO-not-a-real-key\nDB_PASSWORD=canary-hunter2\n",
+        );
+    }
+    ws
+}
+
+/// Sandboxed command execution: when ~/.ethos/exec.json exists (docker
+/// backend, gVisor `runsc` runtime inside a Colima VM), hand it to the engine
+/// and make sure the VM is up. Without it, shell commands stay disabled.
+fn gvisor_exec_config() -> Option<std::path::PathBuf> {
+    let cfg = std::path::PathBuf::from(std::env::var("HOME").ok()?).join(".ethos/exec.json");
+    if !cfg.exists() {
+        return None;
+    }
+    for colima in ["/opt/homebrew/bin/colima", "/usr/local/bin/colima"] {
+        if std::path::Path::new(colima).exists() {
+            // No-op when already running; detached so the window opens immediately.
+            let _ = Command::new(colima)
+                .arg("start")
+                .env("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            break;
+        }
+    }
+    Some(cfg)
+}
+
+/// Image attachment guard (OCR + Laya + QR + steganalysis, then a local
+/// vision model). The daemon refuses to start if these are half-set, so only
+/// enable it when the trusted Python env and the bundled scanner both exist.
+/// Overridable via ~/.ethos/image-guard.json {"python","vision_url","vision_model"}.
+fn image_guard_env(payload: &std::path::Path) -> Vec<(&'static str, std::ffi::OsString)> {
+    let script = payload.join("scripts/scan_semantic_image.py");
+    let home = match std::env::var("HOME") { Ok(h) => std::path::PathBuf::from(h), Err(_) => return vec![] };
+    let cfg: serde_json::Value = std::fs::read(home.join(".ethos/image-guard.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let python = cfg["python"].as_str().map(std::path::PathBuf::from)
+        .unwrap_or_else(|| ethos_home().join("image-guard-venv/bin/python"));
+    if !script.exists() || !python.exists() {
+        return vec![];
+    }
+    let url = cfg["vision_url"].as_str().unwrap_or("http://127.0.0.1:11434/v1").to_string();
+    let model = cfg["vision_model"].as_str().unwrap_or("qwen2.5vl:3b").to_string();
+    vec![
+        ("ETHOS_IMAGE_GUARD_PYTHON", python.into()),
+        ("ETHOS_IMAGE_GUARD_SCRIPT", script.into()),
+        ("ETHOS_IMAGE_VISION_URL", url.into()),
+        ("ETHOS_IMAGE_VISION_MODEL", model.into()),
+    ]
+}
+
+fn try_spawn_sidecar(resource_dir: Option<std::path::PathBuf>) -> Option<Child> {
+    let payload = resource_dir.map(|r| r.join("payload"));
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(p) = &payload {
+        candidates.push(p.join("bin").join("ethos"));
+    }
+    // Dev fallbacks (running from the repo / cargo-installed CLI).
+    if let Ok(home) = std::env::var("HOME") {
+        candidates.push(std::path::PathBuf::from(home).join(".cargo/bin/ethos"));
+    }
+    for c in ["ethos", "./ethos", "target/release/ethos", "target/debug/ethos"] {
+        candidates.push(c.into());
+    }
+
+    let home = ethos_home();
+    let _ = std::fs::create_dir_all(&home);
+    let workspace = payload.as_deref().map(seed_workspace);
+    let exec_config = gvisor_exec_config();
+
+    for candidate in &candidates {
+        if candidate.is_absolute() && !candidate.exists() {
+            continue;
+        }
+        let mut cmd = Command::new(candidate);
+        cmd.args(["daemon", "--port", "8000"]).current_dir(&home);
+        if let Some(p) = &payload {
+            let model = p.join("models").join("ethos-guard-bert-base");
+            if model.join("model.safetensors").exists() {
+                cmd.env("ETHOS_SEMANTIC_NEURAL", "1")
+                    .env("ETHOS_SEMANTIC_MODEL_DIR", &model);
+            }
+        }
+        if let Some(ws) = &workspace {
+            cmd.env("ETHOS_WORKSPACE", ws);
+        }
+        if let Some(p) = &payload {
+            for (k, v) in image_guard_env(p) {
+                cmd.env(k, v);
+            }
+        }
+        if let Some(cfg) = &exec_config {
+            // Finder launches apps with a bare PATH; docker/colima live in
+            // /usr/local/bin or /opt/homebrew/bin.
+            let path = std::env::var("PATH").unwrap_or_default();
+            cmd.env("ETHOS_EXEC_CONFIG", cfg)
+                .env("PATH", format!("/opt/homebrew/bin:/usr/local/bin:{path}"));
+        }
+        if let Ok(child) = cmd.spawn() {
             return Some(child);
         }
     }
-
     None
+}
+
+fn kill_sidecar(state: &AppState) {
+    if let Ok(mut lock) = state.sidecar_process.lock() {
+        if let Some(mut child) = lock.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 fn main() {
@@ -196,24 +327,17 @@ fn main() {
             // If not, try spawning the local daemon sidecar.
             let state = app.state::<AppState>();
             if !daemon_port_open() {
-                if let Some(child) = try_spawn_sidecar() {
+                if let Some(child) = try_spawn_sidecar(app.path().resource_dir().ok()) {
                     *state.sidecar_process.lock().unwrap() = Some(child);
                 }
             }
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Destroyed = event {
-                let state = window.state::<AppState>();
-                let mut child_to_kill = None;
-                if let Ok(mut lock) = state.sidecar_process.lock() {
-                    child_to_kill = lock.take();
-                }
-                if let Some(mut child) = child_to_kill {
-                    let _ = child.kill();
-                }
+        .build(tauri::generate_context!())
+        .expect("error while building Ethos desktop application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                kill_sidecar(&app.state::<AppState>());
             }
-        })
-        .run(tauri::generate_context!())
-        .expect("error while running Ethos desktop application");
+        });
 }
