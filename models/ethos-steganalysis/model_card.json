@@ -1,0 +1,162 @@
+{
+  "feature_version": 1,
+  "seed": 440,
+  "sources": {
+    "JPEG": {
+      "dataset": "Rinovative/pd12m_dct_based_synthetic_stegano",
+      "revision": "b0691e75c846011ba47cb13f2f8be0f6e14b4633",
+      "parquet_sha256": "879b1c79befe97e581dbb200f5a80158b17a9e39c823040b34c4fc2a69f461ac"
+    },
+    "PNG": {
+      "dataset": "emirozturk/LSBStegoDataset",
+      "cover_sha256": "b1c882d84641832877de9e686a7dbdc4c87bfbd3d4f9828f38d17616d3abbd16",
+      "positive_sha256": "8e819da7853483cd0e2505cb280a13647716eeeb34224381bc1fd4aa71eac463"
+    },
+    "BAFLE-DCT": {
+      "dataset": "https://doi.org/10.5281/zenodo.22776317",
+      "archive_sha256": "93985e046cb9c22cf43616938a0b763f16b02f9dc2d091230643869a30beb595"
+    }
+  },
+  "formats": {
+    "JPEG": {
+      "threshold": 0.5295664668083191,
+      "groups": {
+        "train": 1750,
+        "calibration": 375,
+        "test": 75
+      },
+      "test": {
+        "source_groups": 75,
+        "auroc": 0.505125925925926,
+        "positives": 225,
+        "negatives": 75,
+        "true_positives": 3,
+        "false_positives": 0,
+        "by_variant": {
+          "synthetic_JMiPOD": {
+            "count": 75,
+            "flagged": 1
+          },
+          "synthetic_JUNIWARD": {
+            "count": 75,
+            "flagged": 1
+          },
+          "synthetic_UERD": {
+            "count": 75,
+            "flagged": 1
+          }
+        }
+      },
+      "additional_tests": {
+        "bafle_public_validation": {
+          "source_groups": 4607,
+          "auroc": 0.5104480181859592,
+          "positives": 6167,
+          "negatives": 4607,
+          "true_positives": 552,
+          "false_positives": 390,
+          "by_variant": {
+            "bafle_100bits": {
+              "count": 1234,
+              "flagged": 101
+            },
+            "bafle_200bits": {
+              "count": 1234,
+              "flagged": 124
+            },
+            "bafle_300bits": {
+              "count": 1234,
+              "flagged": 94
+            },
+            "bafle_400bits": {
+              "count": 1233,
+              "flagged": 124
+            },
+            "bafle_500bits": {
+              "count": 1232,
+              "flagged": 109
+            }
+          }
+        },
+        "bafle_reserved_from_training_source": {
+          "source_groups": 300,
+          "auroc": 0.5115183673469388,
+          "positives": 1225,
+          "negatives": 300,
+          "true_positives": 136,
+          "false_positives": 29,
+          "by_variant": {
+            "bafle_100bits": {
+              "count": 238,
+              "flagged": 28
+            },
+            "bafle_200bits": {
+              "count": 252,
+              "flagged": 25
+            },
+            "bafle_300bits": {
+              "count": 241,
+              "flagged": 25
+            },
+            "bafle_400bits": {
+              "count": 243,
+              "flagged": 28
+            },
+            "bafle_500bits": {
+              "count": 251,
+              "flagged": 30
+            }
+          }
+        }
+      }
+    },
+    "PNG": {
+      "threshold": 0.14720533788204193,
+      "groups": {
+        "train": 681,
+        "calibration": 146,
+        "test": 146
+      },
+      "test": {
+        "source_groups": 146,
+        "auroc": 0.9984205917307812,
+        "positives": 876,
+        "negatives": 146,
+        "true_positives": 872,
+        "false_positives": 11,
+        "by_variant": {
+          "random_0.25": {
+            "count": 146,
+            "flagged": 143
+          },
+          "random_0.50": {
+            "count": 146,
+            "flagged": 146
+          },
+          "random_1.00": {
+            "count": 146,
+            "flagged": 146
+          },
+          "sequential_0.25": {
+            "count": 146,
+            "flagged": 145
+          },
+          "sequential_0.50": {
+            "count": 146,
+            "flagged": 146
+          },
+          "sequential_1.00": {
+            "count": 146,
+            "flagged": 146
+          }
+        }
+      },
+      "additional_tests": {}
+    }
+  },
+  "reference_jpeg": {
+    "sha256": "ac0b53594ac8084ba7ab629d6ad0acf23c0aea500cab374309f7669f9789dd1a",
+    "score": 0.5029309391975403,
+    "flagged": false
+  }
+}
