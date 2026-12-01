@@ -66,9 +66,12 @@
           </div>
         </div>
         <div class="composer-wrap">
-          <div class="composer">
+          <div class="composer" id="composer">
+            <div class="attach-strip" id="attach-strip" hidden></div>
             <textarea id="chat-input" rows="1" placeholder="Ask anything… (Enter to send, Shift+Enter for a new line)"></textarea>
             <div class="composer-row">
+              <button class="chip chip-icon" id="chip-attach" title="Attach image (PNG). Ethos screens it before the agent sees it." data-icon="paperclip" hidden></button>
+              <input type="file" id="attach-input" accept="image/png,image/jpeg,image/webp" multiple hidden />
               <button class="chip" id="chip-folder" title="Folder the agent works in"><span class="chip-ico" data-icon="folder"></span><span id="chip-folder-text">workspace</span></button>
               <div class="model-pop-anchor">
                 <button class="chip" id="chip-model" title="Choose model"><span class="chip-dot" id="chip-model-dot"></span><span id="chip-model-text">Choose a model</span><span class="chip-caret" data-icon="chevron"></span></button>
@@ -86,6 +89,10 @@
                   </div>
                   <button class="model-pop-manage" id="model-pop-manage">Browse all models…</button>
                 </div>
+              </div>
+              <div class="model-pop-anchor">
+                <button class="chip" id="chip-sandbox" title="Where the agent's commands run" hidden><span class="chip-ico" data-icon="box"></span><span id="chip-sandbox-text">Auto</span><span class="chip-caret" data-icon="chevron"></span></button>
+                <div class="model-pop sandbox-pop" id="sandbox-pop" hidden></div>
               </div>
               <span class="composer-spacer"></span>
               <button class="send-btn" id="chat-send" title="Send" data-icon="send"></button>
@@ -233,6 +240,8 @@
       <div class="set-row"><div><div class="set-label">Model</div><div class="set-val" id="set-model">—</div></div><button class="btn" id="set-change-model">Change</button></div>
       <div class="set-row"><div><div class="set-label">Workspace folder</div><div class="set-val mono" id="set-workspace">—</div></div><button class="btn" id="set-reveal-ws" hidden>Show</button></div>
       <div class="set-row"><div><div class="set-label">Injection classifier</div><div class="set-val" id="set-classifier">—</div></div></div>
+      <div class="set-row"><div><div class="set-label">Command sandbox</div><div class="set-val" id="set-sandbox">—</div></div></div>
+      <div class="set-row"><div><div class="set-label">Image attachments</div><div class="set-val" id="set-image-guard">—</div></div></div>
       <div class="set-row"><div><div class="set-label">Engine</div><div class="set-val" id="set-engine">—</div></div></div>
       <details class="set-adv">
         <summary>Advanced</summary>

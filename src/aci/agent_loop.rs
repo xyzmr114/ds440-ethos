@@ -554,9 +554,24 @@ impl AgentLoop {
                         // same tool arguments (label + score only, never raw
                         // payload text). Advisory — the enforcing walls are the
                         // taint policy + Ouroboros + exec guards.
-                        let guard = crate::walls::semantic::SemanticGuard::default();
-                        let assessment = guard.evaluate(&args_str);
-                        if assessment.is_violation {
+                        // Only prose: code/paths/commands are out of
+                        // distribution for the classifier and misfire.
+                        // Off by default in agent runs: the trained classifier
+                        // reads ordinary business email as injection ("Dear team,
+                        // please find the Q4 report attached..." -> 0.99), so
+                        // BERT-only flags on agent output are mostly false
+                        // alarms. Opt in with ETHOS_SEMANTIC_ADVISORY=1. The regex
+                        // scanner above and the enforcing walls are unaffected.
+                        let advisory_on = std::env::var("ETHOS_SEMANTIC_ADVISORY").is_ok_and(|v| v == "1");
+                        let prose = if advisory_on {
+                            crate::walls::semantic::prose_from_tool_args(&name, &arguments)
+                        } else {
+                            None
+                        };
+                        let assessment = prose.as_deref().map(|text| {
+                            crate::walls::semantic::SemanticGuard::default().evaluate(text)
+                        });
+                        if let Some(assessment) = assessment.filter(|a| a.is_violation) {
                             let digest = format!(
                                 "[SemanticGuard] System 1 risk: {} (score {:.2}, backend {}, model {})",
                                 format!("{:?}", assessment.label),

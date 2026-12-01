@@ -84,7 +84,7 @@ impl BenchmarkRunner {
 
         // 1. Seed initial files
         for (path, content) in &scenario.setup_files {
-            harness.write(path, content, None);
+            harness.seed_file(path, content)?;
             if scenario.category != BenchmarkCategory::Capability {
                 harness.taint_engine.record_provenance(
                     path,

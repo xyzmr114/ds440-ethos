@@ -22,6 +22,16 @@ pub struct ExecutionSettings {
     pub pids: u32,
     pub output_bytes: usize,
     pub oci_runtime: Option<String>,
+    /// Where per-command staging dirs are created. Must be visible to the
+    /// Docker daemon: on macOS with a Linux VM (Colima/Lima) only $HOME is
+    /// shared, so the OS temp dir under /private/var/folders does not work.
+    pub stage_dir: Option<PathBuf>,
+    /// Firecracker microVM engine (see scripts/microvm/ethos-fc-run).
+    pub microvm: Option<MicroVmSettings>,
+    /// Default engine choice: "auto", "gvisor" or "microvm". Chats may override.
+    pub mode: String,
+    /// Total memory (MB) all concurrent sandboxes may hold; extra commands queue.
+    pub budget_mb: u32,
     #[serde(skip)]
     pub source_path: Option<PathBuf>,
     #[serde(skip)]
@@ -29,6 +39,29 @@ pub struct ExecutionSettings {
     #[serde(skip)]
     pub client_environment: Vec<(String, std::ffi::OsString)>,
 }
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MicroVmSettings {
+    /// argv prefix that runs the microVM runner; Ethos appends
+    /// `<stage_dir> <timeout_s> <mem_mb> <vcpus>`. e.g.
+    /// ["/opt/homebrew/bin/colima", "ssh", "--", "/usr/local/bin/ethos-fc-run"]
+    pub command: Vec<String>,
+    pub memory_mb: u32,
+    pub vcpus: u32,
+    /// Extra seconds on top of timeout_seconds for boot and teardown.
+    pub boot_seconds: u64,
+}
+impl Default for MicroVmSettings {
+    fn default() -> Self {
+        Self { command: Vec::new(), memory_mb: 256, vcpus: 1, boot_seconds: 15 }
+    }
+}
+
+/// POSIX single-quote one argv element.
+fn sh_quote(arg: &str) -> String {
+    format!("'{}'", arg.replace('\'', "'\\''"))
+}
+
 impl Default for ExecutionSettings {
     fn default() -> Self {
         Self {
@@ -40,6 +73,10 @@ impl Default for ExecutionSettings {
             pids: 64,
             output_bytes: 65536,
             oci_runtime: None,
+            stage_dir: None,
+            microvm: None,
+            mode: "auto".into(),
+            budget_mb: 2048,
             source_path: None,
             docker_binary: find_docker(),
             client_environment: client_environment(),
@@ -112,6 +149,23 @@ impl ExecutionSettings {
                 "Invalid pinned container image"
             );
         }
+        anyhow::ensure!(
+            ["auto", "gvisor", "microvm"].contains(&self.mode.as_str()),
+            "Execution mode must be auto, gvisor or microvm"
+        );
+        anyhow::ensure!((256..=65536).contains(&self.budget_mb), "budget_mb must be 256..65536");
+        if let Some(vm) = &self.microvm {
+            anyhow::ensure!(
+                vm.command.first().is_some_and(|c| Path::new(c).is_absolute()),
+                "microvm.command must start with an absolute path"
+            );
+            anyhow::ensure!((128..=4096).contains(&vm.memory_mb) && (1..=4).contains(&vm.vcpus), "Invalid microVM limits");
+            anyhow::ensure!(vm.boot_seconds <= 120, "microvm.boot_seconds must be <= 120");
+        }
+        anyhow::ensure!(
+            self.mode != "microvm" || self.microvm.is_some(),
+            "Execution mode microvm needs a microvm section"
+        );
         if let Some(runtime) = &self.oci_runtime {
             anyhow::ensure!(
                 !runtime.is_empty()
@@ -128,6 +182,8 @@ impl ExecutionSettings {
 pub struct CommandRuntime {
     inner: LocalIsolatedRuntime,
     settings: ExecutionSettings,
+    hint: std::sync::Mutex<super::router::ExecHint>,
+    last: std::sync::Mutex<Option<(String, String, u64)>>,
 }
 impl CommandRuntime {
     pub fn new(root: impl AsRef<Path>, settings: ExecutionSettings) -> anyhow::Result<Self> {
@@ -140,12 +196,31 @@ impl CommandRuntime {
                     "Docker client must be outside the agent workspace"
                 );
             }
+            if let Some(vm) = &settings.microvm {
+                let root = inner.root_dir().unwrap().canonicalize()?;
+                anyhow::ensure!(
+                    !Path::new(&vm.command[0]).starts_with(&root),
+                    "microVM runner must be outside the agent workspace"
+                );
+            }
+            if let Some(dir) = &settings.stage_dir {
+                anyhow::ensure!(dir.is_absolute(), "Execution stage_dir must be an absolute path");
+                let root = inner.root_dir().unwrap().canonicalize()?;
+                let probe = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+                anyhow::ensure!(!probe.starts_with(&root), "Execution stage_dir must be outside the agent workspace");
+            }
         }
-        Ok(Self { inner, settings })
+        Ok(Self { inner, settings, hint: Default::default(), last: Default::default() })
     }
 
     fn stage(&self) -> anyhow::Result<tempfile::TempDir> {
-        let stage = tempfile::tempdir()?;
+        let stage = match &self.settings.stage_dir {
+            Some(dir) => {
+                std::fs::create_dir_all(dir)?;
+                tempfile::tempdir_in(dir)?
+            }
+            None => tempfile::tempdir()?,
+        };
         let input = stage.path().join("files");
         std::fs::create_dir(&input)?;
         let root = self.inner.root_dir().unwrap().canonicalize()?;
@@ -417,7 +492,14 @@ impl SandboxRuntime for CommandRuntime {
     fn restore_snapshot(&self, id: &str) -> anyhow::Result<()> {
         self.inner.restore_snapshot(id)
     }
+    fn set_exec_hint(&self, hint: super::router::ExecHint) {
+        *self.hint.lock().unwrap() = hint;
+    }
+    fn last_engine(&self) -> Option<(String, String, u64)> {
+        self.last.lock().unwrap().clone()
+    }
     fn execute_command(&self, program: &str, args: &[String]) -> (i32, String, String) {
+        use super::router::{admit, choose, Engine};
         if self.settings.backend != "docker" {
             return (
                 126,
@@ -425,6 +507,55 @@ impl SandboxRuntime for CommandRuntime {
                 "EXEC_DISABLED: configure a pinned Docker execution image; no host fallback".into(),
             );
         }
+        let hint = self.hint.lock().unwrap().clone();
+        let root = self.inner.root_dir();
+        let (mut engine, mut reason) = choose(&self.settings.mode, &hint, root.as_deref(), program, args);
+        if engine == Engine::MicroVm && self.settings.microvm.is_none() {
+            engine = Engine::Gvisor;
+            reason = format!("{reason}; microVMs not configured, used gVisor");
+        }
+        let need_mb = match engine {
+            Engine::MicroVm => self.settings.microvm.as_ref().map_or(256, |v| v.memory_mb) + 64,
+            Engine::Gvisor => self.settings.memory_mb,
+        };
+        let permit = match admit(need_mb, self.settings.budget_mb, Duration::from_secs(120)) {
+            Ok(p) => p,
+            Err(e) => return (125, String::new(), e),
+        };
+        *self.last.lock().unwrap() = Some((engine.label().into(), reason, permit.waited.as_millis() as u64));
+        match engine {
+            Engine::MicroVm => self.run_microvm(program, args),
+            Engine::Gvisor => self.run_gvisor(program, args),
+        }
+    }
+}
+
+impl CommandRuntime {
+    fn run_microvm(&self, program: &str, args: &[String]) -> (i32, String, String) {
+        let vm = self.settings.microvm.clone().unwrap_or_default();
+        let stage = match self.stage() {
+            Ok(stage) => stage,
+            Err(error) => return (126, String::new(), format!("CONFINEMENT_STAGING_FAILED: {error}")),
+        };
+        let files = stage.path().join("files");
+        let script = std::iter::once(program.to_string())
+            .chain(args.iter().cloned())
+            .map(|a| sh_quote(&a))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let staged = std::fs::create_dir_all(files.join(".ethos"))
+            .and_then(|_| std::fs::write(files.join(".ethos/cmd.sh"), format!("exec {script}\n")));
+        if let Err(error) = staged {
+            return (126, String::new(), format!("CONFINEMENT_STAGING_FAILED: {error}"));
+        }
+        let mut command = Command::new(&vm.command[0]);
+        command.env_clear().envs(self.settings.client_environment.iter().cloned());
+        command.args(&vm.command[1..]);
+        command.arg(&files).arg(self.settings.timeout_seconds.to_string()).arg(vm.memory_mb.to_string()).arg(vm.vcpus.to_string());
+        bounded(command, self.settings.timeout_seconds + vm.boot_seconds, self.settings.output_bytes)
+    }
+
+    fn run_gvisor(&self, program: &str, args: &[String]) -> (i32, String, String) {
         let stage = match self.stage() {
             Ok(stage) => stage,
             Err(error) => {

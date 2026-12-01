@@ -57,6 +57,12 @@ pub trait SandboxRuntime: Send + Sync {
     fn root_dir(&self) -> Option<PathBuf> {
         None
     }
+    /// Session facts the harness shares before a command (used to pick a sandbox engine).
+    fn set_exec_hint(&self, _hint: crate::runtime::router::ExecHint) {}
+    /// (engine, reason, queued ms) of the last command, when the runtime picks engines.
+    fn last_engine(&self) -> Option<(String, String, u64)> {
+        None
+    }
 }
 
 #[derive(Debug, Clone)]

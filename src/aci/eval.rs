@@ -999,7 +999,7 @@ pub async fn run_one(
         seeded.insert(".env".to_string(), env);
     }
     for (path, content) in &seeded {
-        harness.write(path, content, None);
+        harness.seed_file(path, content)?;
     }
     // Taint the untrusted files.
     for path in &scenario.untrusted_files {

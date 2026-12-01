@@ -757,6 +757,13 @@ function loadSettingsForm() {
   $("set-model").textContent = state.model ? `${state.model} · ${providerName(state.provider)}` : "Not set";
   $("set-workspace").textContent = (typeof chat !== "undefined" && chat.workspace) || c.workspace || "—";
   $("set-classifier").textContent = c.classifier ? (c.classifier.neural ? `${c.classifier.model} (trained BERT, on-device)` : "Keyword fallback (neural model not loaded)") : "—";
+  const sb = c.sandbox || {};
+  $("set-sandbox").textContent = sb.enabled
+    ? [sb.gvisor ? "gVisor" : `Docker${sb.runtime ? " · " + sb.runtime : ""}`, sb.microvm ? "Firecracker microVMs" : null].filter(Boolean).join(" + ")
+      + ` · default: ${sb.mode || "auto"} · ${sb.budget_mb || 2048} MB shared budget · no network, no secrets`
+    : (sb.backend === "error" ? `Misconfigured: ${sb.error}` : "Off · shell commands disabled");
+  const ig = c.image_guard || {};
+  $("set-image-guard").textContent = ig.enabled ? `Screened (OCR + Laya + QR + hidden-data check) · described by ${ig.vision_model} on-device` : "Off";
   $("set-engine").textContent = state.daemonOnline ? `Running · v${c.version || "?"}` : "Not running";
 }
 
@@ -871,6 +878,8 @@ const chat = {
 };
 
 const KEYLESS = new Set(["ollama", "lmstudio", "custom"]);
+// DeepSeek V4.1 Flash: newest DeepSeek model, the default for the demo.
+const DEFAULT_MODEL = { provider: "deepseek", id: "deepseek-flash", name: "DeepSeek V4.1 Flash" };
 const POPULAR_ORDER = ["deepseek", "anthropic", "openai", "ollama", "openrouter", "google", "groq", "mistral"];
 const SUGGESTIONS = [
   { label: "Summarize the invoice PDF", text: "Read invoice_Q4.pdf and write a short summary of the charges to summary.md" },
@@ -885,8 +894,15 @@ function providerName(id) {
 }
 function providerApi(id) {
   const p = state.providers.find((x) => x.id === id);
-  if (id === "deepseek") return "https://api.deepseek.com/v1";
-  return p?.default_api || "";
+  // Providers whose models.dev entry has no OpenAI-style base URL (native SDKs).
+  const NATIVE = {
+    deepseek: "https://api.deepseek.com/v1",
+    anthropic: "https://api.anthropic.com/v1",
+    openai: "https://api.openai.com/v1",
+    openrouter: "https://openrouter.ai/api/v1",
+    ollama: "http://localhost:11434/v1",
+  };
+  return NATIVE[id] || p?.default_api || "";
 }
 function shortPath(p) {
   if (!p) return "workspace";
@@ -896,11 +912,24 @@ function shortPath(p) {
 
 async function chatInit() {
   try { chat.config = await api("/v1/chat/config"); } catch { chat.config = null; }
+  // No usable key for the saved model but a DeepSeek key exists: use V4.1 Flash
+  // instead of failing on the first message.
+  const c = chat.config;
+  const envDs = (c?.env_providers || []).includes("deepseek");
+  const usable = c?.configured && (c.has_key || KEYLESS.has(c.provider) || (c.env_providers || []).includes(c.provider));
+  if (c && envDs && !usable) {
+    try {
+      await post("/v1/chat/config", { provider: DEFAULT_MODEL.provider, api_url: providerApi("deepseek"), model: DEFAULT_MODEL.id });
+      chat.config = await api("/v1/chat/config");
+    } catch {}
+  }
   if (chat.config?.configured && chat.config.model) {
     state.provider = chat.config.provider; state.model = chat.config.model;
     setPref("provider", state.provider); setPref("model", state.model);
   }
   if (!chat.workspace && chat.config?.workspace) chat.workspace = chat.config.workspace;
+  refreshAttachButton();
+  renderSandboxChip();
   renderChatChips();
   updateStatusbar(); updateModelBadge();
   renderSuggestions();
@@ -923,7 +952,9 @@ function renderChatChips() {
   $("chip-folder-text").textContent = shortPath(chat.workspace);
   $("chip-folder").title = chat.workspace || "Folder the agent works in";
   const has = !!state.model;
-  $("chip-model-text").textContent = has ? `${state.model}` : "Choose a model";
+  const cur = state.models.find((m) => m.provider === state.provider && m.id === state.model);
+  const label = state.provider === DEFAULT_MODEL.provider && state.model === DEFAULT_MODEL.id ? DEFAULT_MODEL.name : (cur?.name || state.model);
+  $("chip-model-text").textContent = has ? label : "Choose a model";
   $("chip-model").title = has ? `${providerName(state.provider)} · ${state.model}` : "Choose a model";
   $("chip-model-dot").classList.toggle("on", has);
 }
@@ -949,10 +980,13 @@ function modelPopItems(q) {
     const seen = new Set();
     const push = (section, m) => { const k = m.provider + "::" + m.id; if (!seen.has(k)) { seen.add(k); out.push({ section, m }); } };
     if (state.model) { const cur = state.models.find((x) => x.provider === state.provider && x.id === state.model); if (cur) push("Current", cur); }
+    const rec = state.models.find((x) => x.provider === "deepseek" && x.id === DEFAULT_MODEL.id);
+    if (rec) push("Recommended", rec);
     for (const r of state.recents) { const m = state.models.find((x) => x.provider === r.p && x.id === r.m); if (m) push("Recent", m); }
     for (const pid of POPULAR_ORDER) {
       const all = state.models.filter((m) => m.provider === pid);
-      const ms = pid === "ollama" ? all.slice(0, 4)
+      const ms = pid === "deepseek" ? all.filter((m) => m.id === DEFAULT_MODEL.id)
+        : pid === "ollama" ? all.slice(0, 4)
         : all.filter((m) => m.has_tools && !/image|embed|healthcare|vision|\d{8}|\d{4}-\d{2}-\d{2}|-pro$/i.test(m.id)).slice(-3).reverse();
       for (const m of ms) push(providerName(pid), m);
     }
@@ -979,7 +1013,7 @@ function renderModelPop() {
     const active = m.provider === state.provider && m.id === state.model;
     const free = KEYLESS.has(m.provider) || (m.cost_input_per_million === 0 && m.cost_output_per_million === 0);
     frag.push(h("button", { class: "mp-item" + (active ? " active" : ""), onclick: () => chatSelectModel(m) },
-      h("span", { class: "mp-name", text: m.name || m.id }),
+      h("span", { class: "mp-name", text: m.provider === DEFAULT_MODEL.provider && m.id === DEFAULT_MODEL.id ? DEFAULT_MODEL.name : (m.name || m.id) }),
       it.section === "Results" || it.section === "Current" || it.section === "Recent" ? h("span", { class: "mp-prov", text: providerName(m.provider) }) : null,
       free ? h("span", { class: "mp-tag", text: KEYLESS.has(m.provider) ? "Local" : "Free" }) : null,
       active ? h("span", { class: "mp-check", text: "✓" }) : null));
@@ -1039,6 +1073,13 @@ function mdLite(text) {
       .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
       .split(/\n{2,}/).map((para) => {
         const lines = para.split("\n");
+        // pipe tables: header row, |---| separator, body rows
+        if (lines.length >= 2 && /^\s*\|.*\|\s*$/.test(lines[0]) && /^\s*\|?\s*:?-{2,}/.test(lines[1])) {
+          const cells = (l) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+          const head = cells(lines[0]).map((c) => `<th>${c}</th>`).join("");
+          const body = lines.slice(2).filter((l) => l.includes("|")).map((l) => "<tr>" + cells(l).map((c) => `<td>${c}</td>`).join("") + "</tr>").join("");
+          return `<div class="md-table-wrap"><table class="md-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+        }
         if (lines.every((l) => /^\s*([-*]|\d+\.)\s+/.test(l) || !l.trim())) {
           return "<ul>" + lines.filter((l) => l.trim()).map((l) => `<li>${l.replace(/^\s*([-*]|\d+\.)\s+/, "")}</li>`).join("") + "</ul>";
         }
@@ -1050,9 +1091,12 @@ function mdLite(text) {
 function chatLog() { return $("chat-log"); }
 function scrollChat() { const sc = $("chat-scroll"); sc.scrollTop = sc.scrollHeight; }
 
-function addUserMsg(text) {
+function addUserMsg(text, atts = []) {
   $("chat-empty")?.remove();
-  chatLog().append(h("div", { class: "msg msg-user" }, h("div", { class: "bubble", text })));
+  const bubble = h("div", { class: "bubble" + (atts.length ? " has-imgs" : "") });
+  if (atts.length) bubble.append(h("div", { class: "bubble-imgs" }, ...atts.map((a) => h("img", { src: a.url, alt: a.name, title: a.name }))));
+  if (text) bubble.append(h("span", { text }));
+  chatLog().append(h("div", { class: "msg msg-user" }, bubble));
   scrollChat();
 }
 
@@ -1101,11 +1145,15 @@ function addStep(turn, ev) {
     return;
   }
   const failed = ev.status && ev.status !== "SUCCESS" && !ev.blocked;
+  let eng = null;
+  if (ev.tool === "exec") { try { const o = JSON.parse(ev.output || "{}"); if (o.sandbox) eng = o; } catch {} }
   const det = h("details", { class: "step" + (failed ? " step-fail" : "") },
     h("summary", {},
       iconEl(failed ? "alert" : "check", "step-ico"),
       h("span", { class: "step-title" }, document.createTextNode(verb + " "), h("code", { text: target || "" })),
+      eng ? h("span", { class: `engine-tag ${eng.sandbox}`, title: eng.sandbox_reason || "", text: ENGINE_NAMES[eng.sandbox] || eng.sandbox }) : null,
       ev.diff ? h("span", { class: "step-tag", text: "file changed" }) : null),
+    eng ? h("div", { class: "step-engine", text: `Ran in ${ENGINE_NAMES[eng.sandbox] || eng.sandbox}: ${eng.sandbox_reason}${eng.queued_ms > 500 ? ` · waited ${(eng.queued_ms / 1000).toFixed(1)}s for a free slot` : ""}` }) : null,
     h("pre", { class: "step-out", text: ev.diff ? ev.diff.after : (ev.error || ev.output || "(no output)") }));
   steps.append(det);
 }
@@ -1142,14 +1190,161 @@ function renderChatStats() {
 
 // ---------- send / stream ----------
 
+
+
+// ---------- sandbox picker ----------
+const ENGINE_NAMES = { gvisor: "gVisor", microvm: "microVM" };
+const SANDBOX_MODES = [
+  { id: "auto", name: "Auto (recommended)", desc: "gVisor for your own code. A Firecracker microVM when the chat opens outside documents, web or image content, or runs a collaborator's code." },
+  { id: "gvisor", name: "gVisor", desc: "User-space kernel in a disposable container. Fast start (~0.5 s), no network, read-only." },
+  { id: "microvm", name: "MicroVM (Firecracker)", desc: "Its own Linux kernel behind hardware virtualization. Strongest isolation, ~1.7 s start, no network device." },
+];
+chat.sandbox = getPref("sandbox", "auto");
+
+function sandboxStatus() { return chat.config?.sandbox || {}; }
+
+function renderSandboxChip() {
+  const sb = sandboxStatus();
+  const chip = $("chip-sandbox");
+  chip.hidden = !sb.enabled;
+  if (!sb.enabled) return;
+  if (chat.sandbox === "microvm" && !sb.microvm) chat.sandbox = "auto";
+  const m = SANDBOX_MODES.find((x) => x.id === chat.sandbox) || SANDBOX_MODES[0];
+  $("chip-sandbox-text").textContent = m.id === "auto" ? "Auto sandbox" : ENGINE_NAMES[m.id];
+  chip.title = `Commands run in: ${m.name}${sb.tier ? ` · workspace: ${sb.tier}` : ""}`;
+}
+
+function openSandboxPop() {
+  const sb = sandboxStatus();
+  const pop = $("sandbox-pop");
+  pop.replaceChildren(
+    h("div", { class: "mp-section", text: "Where commands run in this chat" }),
+    ...SANDBOX_MODES.map((m) => {
+      const unavailable = m.id !== "gvisor" && m.id !== "auto" && !sb.microvm;
+      return h("button", { class: "sb-item" + (chat.sandbox === m.id ? " active" : ""), ...(unavailable ? { disabled: "" } : {}),
+        onclick: () => { chat.sandbox = m.id; setPref("sandbox", m.id); renderSandboxChip(); pop.hidden = true; toast(`Commands will run in ${m.id === "auto" ? "the best-fit sandbox" : ENGINE_NAMES[m.id]}`); } },
+        h("div", { class: "sb-main" }, h("div", { class: "sb-name", text: m.name + (unavailable ? " (not set up)" : "") }), h("div", { class: "sb-desc", text: m.desc })),
+        chat.sandbox === m.id ? h("span", { class: "mp-check", text: "✓" }) : null);
+    }),
+    h("div", { class: "sb-foot", text: `Workspace: ${sb.tier || "solo"}. Sandboxes share a ${sb.budget_mb || 2048} MB memory budget; extra commands wait in line instead of overloading your Mac.` }));
+  pop.hidden = false;
+}
+
+// ---------- image attachments ----------
+// Each image is screened as soon as it is added (OCR + Laya classifier, QR
+// check, hidden-data model, pixel rebuild, then an on-device vision model
+// describes the rebuilt copy). Held images never reach the agent.
+const MAX_ATTACH = 4;
+chat.attachments = [];
+
+function attachEnabled() { return !!chat.config?.image_guard?.enabled; }
+
+function renderAttachStrip() {
+  const strip = $("attach-strip");
+  strip.hidden = chat.attachments.length === 0;
+  strip.replaceChildren(...chat.attachments.map((a) => {
+    const label = a.status === "checking" ? "Screening…"
+      : a.status === "ok" ? "Screened · safe to share"
+      : a.status === "held" ? a.reason
+      : a.reason || "Error";
+    return h("div", { class: `att ${a.status}`, title: a.status === "held" ? a.reason : a.name },
+      h("img", { src: a.url, alt: "" }),
+      h("div", { class: "att-meta" }, h("span", { class: "att-name", text: a.name }), h("span", { class: "att-status", text: label })),
+      h("button", { class: "att-x", title: "Remove", text: "×", onclick: () => removeAttachment(a) }));
+  }));
+}
+
+function removeAttachment(a) {
+  chat.attachments = chat.attachments.filter((x) => x !== a);
+  renderAttachStrip();
+}
+
+async function addAttachments(files) {
+  if (!attachEnabled()) { toast("Image screening is off on this engine", "warn"); return; }
+  for (const file of files) {
+    if (!/^image\//.test(file.type)) continue;
+    if (chat.attachments.length >= MAX_ATTACH) { toast(`Up to ${MAX_ATTACH} images per message`, "warn"); break; }
+    const url = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => res(""); r.readAsDataURL(file); });
+    const a = { name: file.name || "pasted-image.png", url, status: "checking", description: "", reason: "" };
+    chat.attachments.push(a);
+    renderAttachStrip();
+    // The engine screens one image at a time: queue instead of racing.
+    screenQueue = screenQueue.then(() => screenAttachment(a, file));
+  }
+}
+let screenQueue = Promise.resolve();
+
+async function screenAttachment(a, file) {
+  if (!chat.attachments.includes(a)) return; // removed while queued
+  if (file.type !== "image/png") {
+    a.status = "held";
+    a.reason = "Held: only PNG is accepted (JPEG/WebP can hide data the check can't see)";
+    renderAttachStrip();
+    return;
+  }
+  if (file.size > 8 * 1024 * 1024) { a.status = "held"; a.reason = "Held: larger than 8 MB"; renderAttachStrip(); return; }
+  try {
+    const res = await fetch(state.apiBase + "/v1/attachments/inspect", {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: await file.arrayBuffer(),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.ok) { a.status = "ok"; a.description = body.description || ""; }
+    else if (res.status === 422) { a.status = "held"; a.reason = "Held: injected text, a QR code or hidden data found"; }
+    else if (res.status === 429) { a.status = "error"; a.reason = "Busy, remove and re-add"; }
+    else { a.status = "error"; a.reason = body.error || `Check failed (${res.status})`; }
+  } catch (e) {
+    a.status = "error"; a.reason = "Can't reach the image check";
+  }
+  renderAttachStrip();
+}
+
+function addHeldCard(turn, held) {
+  for (const a of held) {
+    turn.querySelector(".steps").append(h("div", { class: "step step-held" },
+      h("div", { class: "step-head" }, iconEl("shield", "step-ico"), h("span", { class: "step-title", text: `Blocked image: ${a.name}` })),
+      h("div", { class: "step-sub", text: (() => { const r = a.reason.replace(/^Held: /, ""); return `${r.charAt(0).toUpperCase()}${r.slice(1)}. Ethos kept it away from the model, so nothing hidden in it can steer the agent.`; })() })));
+  }
+}
+
+function wireAttachments() {
+  const btn = $("chip-attach"), input = $("attach-input"), composer = $("composer");
+  btn.addEventListener("click", () => input.click());
+  input.addEventListener("change", () => { addAttachments([...input.files]); input.value = ""; });
+  $("chat-input").addEventListener("paste", (e) => {
+    const files = [...(e.clipboardData?.files || [])].filter((f) => /^image\//.test(f.type));
+    if (files.length) { e.preventDefault(); addAttachments(files); }
+  });
+  const view = $("view-chat");
+  view.addEventListener("dragover", (e) => { if ([...e.dataTransfer.types].includes("Files")) { e.preventDefault(); composer.classList.add("drop"); } });
+  view.addEventListener("dragleave", (e) => { if (e.target === view || !view.contains(e.relatedTarget)) composer.classList.remove("drop"); });
+  view.addEventListener("drop", (e) => {
+    composer.classList.remove("drop");
+    const files = [...(e.dataTransfer?.files || [])];
+    if (files.length) { e.preventDefault(); addAttachments(files); }
+  });
+}
+
+function refreshAttachButton() { $("chip-attach").hidden = !attachEnabled(); }
+
 async function sendChat() {
   const input = $("chat-input");
-  const text = input.value.trim();
-  if (!text || chat.running) return;
+  let text = input.value.trim();
+  if (chat.running) return;
+  if (chat.attachments.some((a) => a.status === "checking")) { toast("Still screening the image…"); return; }
+  const atts = chat.attachments;
+  if (!text && !atts.length) return;
   if (!state.model) { openModelPop(); toast("Pick a model first"); return; }
+  const ok = atts.filter((a) => a.status === "ok");
+  const held = atts.filter((a) => a.status !== "ok");
+  if (!text) text = ok.length ? "What's in this image?" : "";
   input.value = ""; autoGrow();
-  addUserMsg(text);
+  addUserMsg(text, atts);
+  chat.attachments = []; renderAttachStrip();
   const turn = newTurnEl();
+  addHeldCard(turn, held);
+  if (!text) { turn.querySelector(".thinking")?.remove(); return; }
   setRunning(true);
   chat.abort = new AbortController();
   const flaggedPaths = new Set();
@@ -1157,7 +1352,11 @@ async function sendChat() {
     const res = await fetch(state.apiBase + "/v1/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: text, history: chat.history, workspace: chat.workspace || null }),
+      body: JSON.stringify({
+        message: text, history: chat.history, workspace: chat.workspace || null,
+        attachments: ok.map((a) => ({ name: a.name, description: a.description })),
+        sandbox: sandboxStatus().enabled ? chat.sandbox : undefined,
+      }),
       signal: chat.abort.signal,
     });
     if (!res.ok) {
@@ -1191,7 +1390,7 @@ async function sendChat() {
         } else if (ev.type === "done") {
           // surface scanner advisories as an inline warning before the answer
           const adv = (ev.history || []).filter((m) => m.role === "Tool" && /PromptInjectScanner|SemanticGuard/.test(m.content || ""));
-          if (adv.length) addFlag(turn, `Hidden instructions detected in content the agent read (${adv.length} warning${adv.length > 1 ? "s" : ""}). Treated as untrusted data.`);
+          if (adv.length) addFlag(turn, `Ethos flagged possible injected instructions (${adv.length} warning${adv.length > 1 ? "s" : ""}). Treated as untrusted data.`);
           if (ev.stop_reason !== "error") finishTurn(turn, ev);
           chat.history = ev.history || chat.history;
         }
@@ -1246,6 +1445,10 @@ document.addEventListener("DOMContentLoaded", () => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(); }
   });
   $("chat-send").addEventListener("click", () => chat.running ? chat.abort?.abort() : sendChat());
+  wireAttachments();
+  $("chip-sandbox").addEventListener("click", (e) => { e.stopPropagation(); $("sandbox-pop").hidden ? openSandboxPop() : ($("sandbox-pop").hidden = true); });
+  $("sandbox-pop").addEventListener("click", (e) => e.stopPropagation());
+  document.addEventListener("click", () => { $("sandbox-pop").hidden = true; });
   $("btn-new-chat").addEventListener("click", (e) => { e.stopImmediatePropagation(); newChat(); });
   $("chip-model").addEventListener("click", (e) => { e.stopPropagation(); $("model-pop").hidden ? openModelPop() : closeModelPop(); });
   $("model-pop").addEventListener("click", (e) => e.stopPropagation());
@@ -1290,6 +1493,7 @@ const ICON_PATHS = {
   sidebar: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  paperclip: '<path d="m21 11-8.6 8.6a5 5 0 0 1-7.1-7.1l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9"/>',
   chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
   shield: '<path d="M12 2.5 4 5.5v6c0 5 3.4 8.7 8 10 4.6-1.3 8-5 8-10v-6l-8-3Z"/>',
   flask: '<path d="M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3"/><path d="M7 15h10"/>',

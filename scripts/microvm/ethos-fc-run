@@ -1,0 +1,34 @@
+#!/bin/bash
+# ethos-fc-run <stage_files_dir> <timeout_s> <mem_mb> <vcpus>
+# Boots one Firecracker microVM (no network device, read-only rootfs) over a
+# fresh copy of the staged workspace and runs <stage>/.ethos/cmd.sh inside it.
+# Prints the command stdout/stderr and exits with its code (124 = timeout).
+# Changes inside the VM are discarded with the VM.
+set -u
+STAGE="$1"; TIMEOUT="$2"; MEM="$3"; CPUS="$4"
+BASE=/opt/ethos-fc
+WORK=$(mktemp -d /tmp/ethos-fc.XXXXXX); trap "sudo rm -rf $WORK" EXIT
+mkdir -p "$WORK/ws"; cp -a "$STAGE/." "$WORK/ws/" 2>/dev/null
+mkdir -p "$WORK/ws/.ethos"
+[ -f "$WORK/ws/.ethos/cmd.sh" ] || { echo "no command staged" >&2; exit 2; }
+KB=$(du -sk "$WORK/ws" | cut -f1); SIZE=$(( KB/1024 + 128 ))M
+mkfs.ext4 -q -d "$WORK/ws" -L ethosws "$WORK/ws.ext4" "$SIZE" >/dev/null 2>&1 || { echo "workspace image failed" >&2; exit 2; }
+cat > "$WORK/vm.json" <<JSON
+{
+  "boot-source": {"kernel_image_path": "$BASE/vmlinux",
+                  "boot_args": "console=ttyS0 reboot=k panic=1 quiet loglevel=0 init=/sbin/ethos-init"},
+  "drives": [
+    {"drive_id": "rootfs", "path_on_host": "$BASE/rootfs.ext4", "is_root_device": true, "is_read_only": true},
+    {"drive_id": "ws", "path_on_host": "$WORK/ws.ext4", "is_root_device": false, "is_read_only": false}
+  ],
+  "machine-config": {"vcpu_count": $CPUS, "mem_size_mib": $MEM}
+}
+JSON
+timeout --kill-after=2 "$TIMEOUT" sudo firecracker --no-api --config-file "$WORK/vm.json" --level Error > "$WORK/console.log" 2>&1
+VMRC=$?
+if [ $VMRC -eq 124 ] || [ $VMRC -eq 137 ]; then echo "microVM timed out after ${TIMEOUT}s" >&2; exit 124; fi
+get() { debugfs -R "cat /.ethos/$1" "$WORK/ws.ext4" 2>/dev/null; }
+RC=$(get rc | tr -dc 0-9)
+get out; get err >&2
+if [ -z "$RC" ]; then echo "microVM did not finish (vm rc=$VMRC)" >&2; tail -5 "$WORK/console.log" >&2; exit 125; fi
+exit "$RC"
