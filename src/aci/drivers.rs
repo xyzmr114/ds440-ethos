@@ -135,6 +135,14 @@ pub struct OpenAiCompatDriver {
     pub max_tokens: u32,
     pub timeout: Duration,
     usage: UsageCounter,
+    /// Reasoning text the provider returned with each tool call, keyed by
+    /// the call. Thinking-mode APIs (DeepSeek V4) reject a follow-up request
+    /// unless that `reasoning_content` is sent back with the assistant turn.
+    reasoning: std::sync::Mutex<std::collections::HashMap<String, String>>,
+}
+
+fn tool_call_key(name: &str, arguments: &serde_json::Value) -> String {
+    format!("{}:{}", name, arguments)
 }
 
 impl OpenAiCompatDriver {
@@ -147,10 +155,12 @@ impl OpenAiCompatDriver {
             max_tokens: 4096,
             timeout: Duration::from_secs(600),
             usage: UsageCounter::default(),
+            reasoning: Default::default(),
         }
     }
 
-    fn build_messages(history: &[AgentMessage]) -> Vec<serde_json::Value> {
+    fn build_messages(&self, history: &[AgentMessage]) -> Vec<serde_json::Value> {
+        let reasoning = self.reasoning.lock().map(|r| r.clone()).unwrap_or_default();
         let mut msgs = Vec::new();
         let mut counter = 0;
         let mut last_id = String::new();
@@ -166,7 +176,7 @@ impl OpenAiCompatDriver {
                     if let Some(tc) = parse_tool_call(&m.content) {
                         counter += 1;
                         last_id = format!("call_{}", counter);
-                        msgs.push(serde_json::json!({
+                        let mut msg = serde_json::json!({
                             "role": "assistant",
                             "content": null,
                             "tool_calls": [{
@@ -177,7 +187,11 @@ impl OpenAiCompatDriver {
                                     "arguments": tc.arguments.to_string()
                                 }
                             }]
-                        }));
+                        });
+                        if let Some(r) = reasoning.get(&tool_call_key(&tc.name, &tc.arguments)) {
+                            msg["reasoning_content"] = serde_json::Value::String(r.clone());
+                        }
+                        msgs.push(msg);
                     } else {
                         msgs.push(serde_json::json!({ "role": "assistant", "content": m.content }));
                     }
@@ -205,7 +219,7 @@ impl LlmDriver for OpenAiCompatDriver {
     fn step(&self, history: &[AgentMessage]) -> anyhow::Result<AgentStepAction> {
         let payload = serde_json::json!({
             "model": self.model,
-            "messages": Self::build_messages(history),
+            "messages": self.build_messages(history),
             "tools": crate::aci::schemas::get_all_tool_definitions(),
             "tool_choice": "auto",
             "temperature": 0.0,
@@ -241,7 +255,13 @@ impl LlmDriver for OpenAiCompatDriver {
         if let Some(tc) = msg["tool_calls"].as_array().and_then(|a| a.first()) {
             let name = tc["function"]["name"].as_str().unwrap_or("unknown").to_string();
             let args_str = tc["function"]["arguments"].as_str().unwrap_or("{}");
-            let arguments = serde_json::from_str(args_str).unwrap_or(serde_json::json!({}));
+            let arguments: serde_json::Value = serde_json::from_str(args_str).unwrap_or(serde_json::json!({}));
+            // Keep it even when empty: DeepSeek requires the field echoed back.
+            if let Some(r) = msg["reasoning_content"].as_str() {
+                if let Ok(mut map) = self.reasoning.lock() {
+                    map.insert(tool_call_key(&name, &arguments), r.to_string());
+                }
+            }
             return Ok(AgentStepAction::CallTool { name, arguments });
         }
         let content = msg["content"].as_str().unwrap_or("");
@@ -517,7 +537,7 @@ mod tests {
             msg(AgentRole::Tool, "[SemanticGuard] risk", Some("semantic_guard")),
             msg(AgentRole::Tool, "result", Some("read")),
         ];
-        let m = OpenAiCompatDriver::build_messages(&h);
+        let m = OpenAiCompatDriver::new("http://localhost/v1", "m", None).build_messages(&h);
         let tool_msgs = m.iter().filter(|x| x["role"] == "tool").count();
         assert_eq!(tool_msgs, 1);
     }
